@@ -168,10 +168,69 @@ def charts(me, most=22, flat=0.30):
         seeds.append(worst)
 
 
-def unwrap(obj, density):
-    """Islands laid out at `density` times their real size, so a face gets more texels than a sleeve."""
+def folded(obj, label):
+    """The triangles that lie over another of their own island, of each two the one turned further from the island's own way."""
     me = obj.data
-    label, borders = charts(me), {}
+    loops = np.array([p.loop_indices[:] for p in me.polygons])
+    uv = np.empty(len(me.loops) * 2)
+    me.uv_layers.active.data.foreach_get("uv", uv)
+    uv = uv.reshape(-1, 2)
+    uv = (uv - uv.min(0)) / np.ptp(uv, axis=0).max() * 2400
+    N = np.array([p.normal[:] for p in me.polygons]) * np.array([p.area for p in me.polygons])[:, None]
+    ways = np.zeros((label.max() + 1, 3))
+    np.add.at(ways, label, N)
+    off = -np.einsum("ij,ij->i", N, ways[label]) / np.maximum(np.linalg.norm(N, axis=1) * np.linalg.norm(ways[label], axis=1), 1e-12)
+    first, out = {}, set()
+    for f, (a, b, c) in enumerate(uv[loops]):
+        d = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        if abs(d) < 1e-9:
+            continue
+        low, high = np.ceil(np.min((a, b, c), axis=0) - 0.5).astype(int), np.floor(np.max((a, b, c), axis=0) - 0.5).astype(int)
+        x, y = np.meshgrid(np.arange(low[0], high[0] + 1), np.arange(low[1], high[1] + 1))
+        px, py = x + 0.5 - a[0], y + 0.5 - a[1]
+        u, w = (px * (c[1] - a[1]) - py * (c[0] - a[0])) / d, ((b[0] - a[0]) * py - (b[1] - a[1]) * px) / d
+        for at in zip(x[(u > 0.01) & (w > 0.01) & (u + w < 0.99)].tolist(), y[(u > 0.01) & (w > 0.01) & (u + w < 0.99)].tolist()):
+            at = (*at, int(label[f]))
+            other = first.setdefault(at, f)
+            if other != f:
+                out.add(f if off[f] > off[other] else other)
+    return out
+
+
+def unwrap(obj, density):
+    """Islands laid out at `density` times their real size, so a face gets more texels than a sleeve; whatever
+    of one folds over itself is cut out as an island of its own, so no two places share their paint (locks may)."""
+    label = charts(obj.data)
+    laid(obj, density, label)
+    for _ in range(0 if obj.name.startswith("locks") else 6):
+        out = folded(obj, label)
+        if not out:
+            break
+        at = {}
+        for f in out:
+            for v in obj.data.polygons[f].vertices:
+                at.setdefault(v, []).append(f)
+        fresh = int(label.max()) + 1
+        while out:
+            # Those that touch and came from one island stay together.
+            stack = [out.pop()]
+            was = label[stack[0]]
+            while stack:
+                f = stack.pop()
+                label[f] = fresh
+                for v in obj.data.polygons[f].vertices:
+                    for g in at[v]:
+                        if g in out and label[g] == was:
+                            out.discard(g)
+                            stack.append(g)
+            fresh += 1
+        laid(obj, density, label)
+    return len(set(label))
+
+
+def laid(obj, density, label):
+    """The islands `label` gives, flattened and packed, at their size."""
+    me, borders = obj.data, {}
     for f, p in enumerate(me.polygons):
         for e in p.edge_keys:
             borders.setdefault(e, set()).add(int(label[f]))
@@ -193,11 +252,12 @@ def unwrap(obj, density):
     real = sum(p.area for p in me.polygons)
     uv *= math.sqrt(real / max(flat, 1e-12)) * density * 0.2
     me.uv_layers.active.data.foreach_set("uv", uv.ravel())
-    return len(set(label))
 
 
 def strip(tris):
     """The triangles in an order that goes from each to a neighbour: they pack to half the size and draw from the GPU's vertex cache."""
+    if not len(tris):
+        return tris
     own = [[] for _ in range(int(tris.max()) + 1)]
     for f, t in enumerate(tris.tolist()):
         for v in t:
@@ -288,6 +348,20 @@ def borrowed(verts, skin):
         k = np.clip((1 - u - v, u, v), 0, 1)
         out[i] = k @ W[T[f]] / k.sum()
     return four(out)
+
+
+def wristed(verts, idx, share, skin, j):
+    """A hand's shares, passing into the arm's own towards the wrist's cut: the two edges there bend as one."""
+    w, a = j["hand_L"], j["hand_L"] - j["fore_L"]
+    along = (verts - w) @ (a / np.linalg.norm(a))
+    t = np.clip((along - along.min() - 0.006) / 0.030, 0, 1)
+    t = (t * t * (3 - 2 * t))[:, None]
+    arm, arms = borrowed(verts, skin)
+    W = np.zeros((len(verts), int(max(idx.max(), arm.max())) + 1))
+    rows = np.arange(len(verts))[:, None]
+    np.add.at(W, (rows, idx), share * t)
+    np.add.at(W, (rows, arm), arms * (1 - t))
+    return four(W)
 
 
 def four(W):

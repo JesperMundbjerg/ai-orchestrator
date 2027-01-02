@@ -57,7 +57,7 @@ export const isRegular = (id: string) => id.startsWith(REGULAR_PREFIX);
 
 /** A regular's look: their id's, in their own clothes. The height stays their id's, which the gym's bars go by. */
 export function regularLook(r: Regular): Look {
-  return { ...lookFor(r.id), ...r.wear };
+  return { ...lookFor(r.id, r.name), ...r.wear };
 }
 
 /**

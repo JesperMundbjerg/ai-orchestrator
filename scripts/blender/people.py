@@ -328,9 +328,11 @@ def main():
                     N = mesh.gradient(part["normals"], V)[T]
             row, t = ordered(*welded(V, T, N, uv))
             idx, share4 = mesh.borrowed(row[:, :3], bare[part["who"]]) if part["rides"] in ("skin", "trunk") else mesh.weights(row[:, :3], t, j, part["rides"], BONES)
+            if part["rides"] == "hand_L":
+                idx, share4 = mesh.wristed(row[:, :3], idx, share4, bare[part["who"]], j)
             if part["rides"] == "trunk":
                 # Larger triangles cut corners: the cloth is let out a little, less than a pixel where it is drawn, so no skin comes through.
-                row[:, :3] += row[:, 3:6] * (LET_OUT[i] * (1.25 if part["charted"] else 1))
+                row[:, :3] += row[:, 3:6] * (LET_OUT[i] * (1.25 if part["charted"] else 2.2 if name.startswith("jacket") else 1))
             if name == "pole":
                 row[:, :3] += row[:, 3:6] * THICKER[i]
             look = np.tile((TINT[part["tints"][0]], TINT[part["tints"][1]], 0, 0), (len(row), 1)).astype(float)

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import type { Group } from "three";
+import type { Group, PerspectiveCamera } from "three";
 import type { Helper } from "../../shared/types.ts";
-import { Body } from "./Avatar.tsx";
+import { bear, Body, rigOf, type Joints } from "./Avatar.tsx";
 import { textTexture } from "./label.ts";
 import type { Spot } from "./spatial.ts";
 import { lookFor } from "./look.ts";
+import { STAFF } from "./people/staff.ts";
+import { useMember } from "./people/OfficePeople.tsx";
 
 /**
  * The sub-agents an agent has running, as small people standing behind it for as long as they
@@ -31,6 +33,13 @@ function HelperFigure({ helper, position, facing, tagY }: { helper: Helper; posi
   const root = useRef<Group>(null);
   const legs = useRef<[Group | null, Group | null]>([null, null]);
   const arms = useRef<[Group | null, Group | null]>([null, null]);
+  const knees = useRef<[Group | null, Group | null]>([null, null]);
+  const ankles = useRef<[Group | null, Group | null]>([null, null]);
+  const elbows = useRef<[Group | null, Group | null]>([null, null]);
+  const head = useRef<Group>(null);
+  const upper = useRef<Group>(null);
+  const joints: Joints = useMemo(() => ({ body: root, upper, head, legs, knees, ankles, arms, elbows }), []);
+  const member = useMember(helper.id, look);
   const phase = useMemo(() => Math.random() * 10, []);
   const tagWidth = Math.min(640, 60 + helper.type.length * 19);
   const tag = useMemo(
@@ -39,7 +48,7 @@ function HelperFigure({ helper, position, facing, tagY }: { helper: Helper; posi
   );
   useEffect(() => () => tag.dispose(), [tag]);
 
-  useFrame((state) => {
+  useFrame((state, dt) => {
     const t = state.clock.elapsedTime + phase;
     if (root.current) root.current.position.y = Math.abs(Math.sin(t * 2.2)) * 0.03;
     // Busy hands: they are working on something for the agent.
@@ -48,12 +57,18 @@ function HelperFigure({ helper, position, facing, tagY }: { helper: Helper; posi
       al.rotation.x = -0.9 + Math.sin(t * 7) * 0.12;
       ar.rotation.x = -0.9 + Math.sin(t * 7 + 1.4) * 0.12;
     }
+    const person = member.current;
+    if (!person || !root.current) return;
+    bear(person, root.current, look, "stand", 0);
+    person.bearing.ground = 0;
+    person.bearing.loose = 0;
+    STAFF.show(person, root.current, rigOf(joints), t, Math.min(dt, 0.1), state.camera as PerspectiveCamera, state.gl);
   });
 
   return (
     <group position={position} rotation-y={facing}>
       <group ref={root} scale={0.62 * look.height}>
-        <Body look={look} legs={legs} arms={arms} card={null} />
+        <Body look={look} legs={legs} knees={knees} ankles={ankles} elbows={elbows} arms={arms} head={head} upper={upper} card={null} />
       </group>
       <sprite position={[0, tagY, 0]} scale={[(tagWidth / 64) * 0.15, 0.15, 1]}>
         <spriteMaterial map={tag} transparent depthWrite={false} />

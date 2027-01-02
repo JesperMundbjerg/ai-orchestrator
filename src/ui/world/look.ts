@@ -1,5 +1,7 @@
 // What an agent looks like, derived from its stable id alone: the same agent always gets the
-// same face, hair and clothes, so over time you recognise who is standing there.
+// same face, hair and clothes, so over time you recognise who is standing there. Only the body, a man's or a
+// woman's, goes by their name when the office knows it (people/names.ts).
+import { bodyOf } from "./people/names.ts";
 
 export const HAIR_STYLES = ["short", "long", "bun", "spiky", "curly", "bald", "mohawk", "bob"] as const;
 export const ACCESSORIES = ["none", "none", "glasses", "headphones", "cap", "beanie"] as const;
@@ -9,6 +11,8 @@ export const TOPS = ["tee", "tee", "longsleeve", "jacket"] as const;
 export const BOTTOMS = ["trousers", "trousers", "trousers", "shorts", "skirt"] as const;
 
 export interface Look {
+  /** Whose body: a man's or a woman's. */
+  who: "m" | "w";
   skin: string;
   hair: string;
   hairStyle: (typeof HAIR_STYLES)[number];
@@ -35,12 +39,15 @@ const SHOES = ["#1b1b1f", "#f2f2f2", "#6b3e26", "#b23a48"];
 const JACKET = ["#2f3a4a", "#5b4a3a", "#3f5a46", "#7a2e3a", "#c9b79c", "#4a4f6a", "#1f2a36", "#8a5a2b"];
 const ACCENT = ["#ffd166", "#06d6a0", "#118ab2", "#ef476f", "#f4a261", "#e9ecef"];
 
-export function lookFor(id: string): Look {
+export function lookFor(id: string, name?: string): Look {
   // Each trait reads its own slice of a hash, so neighbouring ids do not share traits. Traits added
   // later read bytes no earlier trait reads, so everyone keeps the look they already had.
   const bytes = hashBytes(id);
   const pick = <T,>(list: readonly T[], i: number): T => list[bytes[i]! % list.length]!;
+  // The bits of byte 5 the shoes do not use.
+  const who = (name && bodyOf(name)) || ((bytes[5]! >> 2) & 1 ? "m" : "w"), bottoms = pick(BOTTOMS, 11);
   return {
+    who,
     skin: pick(SKIN, 0),
     hair: pick(HAIR, 1),
     hairStyle: pick(HAIR_STYLES, 2),
@@ -52,7 +59,8 @@ export function lookFor(id: string): Look {
     height: 0.92 + (bytes[8]! / 255) * 0.16,
     build: 0.9 + (bytes[9]! / 255) * 0.3,
     top: pick(TOPS, 10),
-    bottoms: pick(BOTTOMS, 11),
+    // A man in shorts where a woman has a skirt.
+    bottoms: who === "m" && bottoms === "skirt" ? "shorts" : bottoms,
     // The bits of byte 10 the top does not use (TOPS has four entries).
     jacket: JACKET[(bytes[10]! >> 2) % JACKET.length]!,
   };

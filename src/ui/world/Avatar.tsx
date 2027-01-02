@@ -1,20 +1,23 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { sameProps } from "./sameProps.ts";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
-import { CylinderGeometry, MeshStandardMaterial, type Group, type Mesh, type MeshBasicMaterial, type Texture } from "three";
+import { CapsuleGeometry, CylinderGeometry, MeshStandardMaterial, type Group, type Mesh, type MeshBasicMaterial, type PerspectiveCamera, type Texture } from "three";
 import type { ItemType, WorldAgent } from "../../shared/types.ts";
 import { HARNESS_INFO } from "../../shared/harnesses.ts";
 import { textTexture } from "./label.ts";
 import { LAMP } from "../talk/status.ts";
 import { lookFor, type Look } from "./look.ts";
-import { BADGE, BEANIE, BAND, BROWS, CAP, DoubleSide, EARCUPS, EYE_GLINT, EYES, FACE_DARK, FOREARM, FRAMES, GLASSES, GLINTS, HAIR, HAND, HEAD, HEADBAND, JACKET_FRONT, LIPS, MOUTH, NECK, paint, PELVIS, PELVIS_DEPTH, SHIN, SHOE, SHORTS_LEG, SKIRT, SKIRT_DEPTH, SLEEVE, THIGH, TORSO, TORSO_DEPTH, UPPER_ARM } from "./avatarParts.ts";
+import { STAFF } from "./people/staff.ts";
+import { useMember } from "./people/OfficePeople.tsx";
+import type { Member } from "./people/staff.ts";
+import type { RigJoints, Stance } from "./people/rig.ts";
 import type { Spot, Vec2 } from "./spatial.ts";
 import type { Craft } from "./crafts.ts";
 import { craftPose, HandTool } from "./Crafts.tsx";
 import { usePace } from "./Pace.tsx";
 import { useGames } from "./Games.tsx";
 import { inSight, useGym } from "./Gym.tsx";
-import { armReach, cornerWalk, gestureAt, handTarget, newPose, newReach, VISIT, visitAt, type LiftPose, type Reach, type Visit } from "./gym.ts";
+import { armReach, BENCH_TOP, cornerWalk, gestureAt, handTarget, newPose, newReach, VISIT, visitAt, type LiftPose, type Reach, type Visit } from "./gym.ts";
 import { Paddle, usePing } from "./PingPong.tsx";
 import { newPlayer, PingEase, playerPose, type Player as PingPlayer } from "./pingpong.ts";
 
@@ -61,7 +64,7 @@ interface Props {
 export const Avatar = memo(AvatarView, sameProps<Props>(["walk"]));
 
 function AvatarView({ agent, spot, enterFrom, waiting, selected, onSelect, bubble, carrying, team = null, walk, craft = null }: Props) {
-  const look = useMemo(() => lookFor(agent.id), [agent.id]);
+  const look = useMemo(() => lookFor(agent.id, agent.name), [agent.id, agent.name]);
   const root = useRef<Group>(null);
   const legs = useRef<[Group | null, Group | null]>([null, null]);
   const arms = useRef<[Group | null, Group | null]>([null, null]);
@@ -101,6 +104,7 @@ function AvatarView({ agent, spot, enterFrom, waiting, selected, onSelect, bubbl
   }, [spot.gym, agent.id]);
   const bottle = useRef<Group>(null);
   const joints: Joints = useMemo(() => ({ body, upper, head, legs, knees, ankles, arms, elbows }), []);
+  const member = useMember(agent.id, look);
 
   // A new spot sends the avatar walking there from wherever it is now.
   useEffect(() => {
@@ -272,6 +276,17 @@ function AvatarView({ agent, spot, enterFrom, waiting, selected, onSelect, bubbl
       if (gestureAt(lift) > 0) seen?.ambled(performance.now());
     } else if (!(playing && playRig(joints, g, m.pos, m.yaw, playing, look))) restRig(joints);
     if (bottle.current) bottle.current.visible = sip > 0;
+    const person = member.current;
+    if (person && body.current) {
+      const b = person.bearing, trains = !!lift && !lift.rest;
+      if (walking) stride(joints, t * (m.strolling ? 6 : 9), m.strolling ? 0.7 : 1);
+      bear(person, g, look, lift ? (lift.lie ? "lie" : lift.sit ? "sit" : trains && !lift.carried ? "hang" : "stand") : sitting ? "sit" : "stand", lift?.sit ? BENCH_TOP : SEAT_TOP);
+      b.planted = !lift;
+      b.bar = !!lift && lift.grip > 0.5;
+      b.loose = lift || playing || gaming || crafting || holding || waiting || picking || sitting ? 0 : 1;
+      person.speaking = !!said && !walking;
+      STAFF.show(person, body.current, rigOf(joints), t, step, state.camera as PerspectiveCamera, state.gl);
+    }
 
     const status = LAMP[agent.status];
     const pulse = agent.status === "working" ? 0.75 + 0.25 * Math.sin(t * 4) : agent.status === "blocked" ? (Math.sin(t * 6) > 0 ? 1 : 0.35) : 1;
@@ -329,6 +344,41 @@ function AvatarView({ agent, spot, enterFrom, waiting, selected, onSelect, bubbl
       ) : null}
     </group>
   );
+}
+
+/** The seat of a chair, a stool or a sofa, in metres. */
+const SEAT_TOP = 0.43;
+
+/** What bears somebody whose root is `g`: the floor, and the seat's top at `seat` metres, in their own units. */
+export function bear(m: Member, g: Group, look: Look, stance: Stance, seat: number): void {
+  m.bearing.stance = stance;
+  m.bearing.ground = -g.position.y / look.height;
+  m.bearing.seat = (seat - g.position.y) / look.height;
+}
+
+/** A walk's bent knees and elbows, over the swing of the legs and arms at `phase`. */
+export function stride(j: Joints, phase: number, by: number): void {
+  const forward = Math.cos(phase);
+  for (const i of [0, 1] as const) {
+    // The leg coming forward is off the ground, its knee bent.
+    const lift = Math.max(0, i ? forward : -forward) * by, knee = j.knees.current[i], ankle = j.ankles.current[i], elbow = j.elbows.current[i], leg = j.legs.current[i];
+    if (!knee || !ankle || !elbow || !leg) continue;
+    knee.rotation.x = 0.10 + 0.85 * lift;
+    leg.rotation.x -= 0.05 + 0.30 * lift;
+    ankle.rotation.x = -0.35 * (leg.rotation.x + knee.rotation.x);
+    elbow.rotation.x = -0.35 * by;
+  }
+}
+
+const rigs = new WeakMap<Joints, RigJoints>();
+/** The joints as people/rig.ts reads them. */
+export function rigOf(j: Joints): RigJoints {
+  let r = rigs.get(j);
+  if (!r) rigs.set(j, r = {
+    get upper() { return j.upper.current; }, get head() { return j.head.current; }, get legs() { return j.legs.current; }, get knees() { return j.knees.current; },
+    get ankles() { return j.ankles.current; }, get arms() { return j.arms.current; }, get elbows() { return j.elbows.current; },
+  });
+  return r;
 }
 
 /** The rig's joints, for the poses the gym and the ping pong table set. */
@@ -467,10 +517,17 @@ export function turn(from: number, to: number, max: number): number {
   return from + Math.max(-max, Math.min(max, d));
 }
 
+/** What is clicked: somebody's whole shape, never drawn. */
+const HIT = new CapsuleGeometry(0.3, 1.3, 2, 8);
+
+/**
+ * The joints somebody is posed by, and what they hold; they themselves are drawn by people/staff.ts from these joints,
+ * with every one of the office's people in one call.
+ */
 export function Body({ look, legs, knees, ankles, elbows, held = null, arms, card, folder = false, head, upper, flower, tool = null }: {
   look: Look;
   legs: RefObject<[Group | null, Group | null]>;
-  /** The legs' and arms' lower joints, for the gym's lifts; straight unless turned. */
+  /** The legs' and arms' lower joints; straight unless turned. */
   knees?: RefObject<[Group | null, Group | null]>;
   ankles?: RefObject<[Group | null, Group | null]>;
   elbows?: RefObject<[Group | null, Group | null]>;
@@ -488,51 +545,21 @@ export function Body({ look, legs, knees, ankles, elbows, held = null, arms, car
   /** What they work with at their craft, in the right hand. */
   tool?: ReactNode;
 }) {
-  // Shared materials, one per colour: a crowd in the same palette draws with the same few. Only the
-  // big parts cast shadows (as many as before), so the shadow pass costs no more than it did.
-  const skin = paint(look.skin, 0.65);
-  const shirt = paint(look.shirt, 0.8);
-  const coat = look.top === "jacket" ? paint(look.jacket, 0.75) : shirt;
-  const sleeve = look.top === "tee" ? skin : coat;
-  const pants = paint(look.pants, 0.85);
-  // Under a skirt or shorts, bare legs.
-  const thigh = look.bottoms === "trousers" ? pants : skin;
-  const shin = look.bottoms === "trousers" ? pants : skin;
-  const shoes = paint(look.shoes, 0.55);
   return (
     <group>
+      <mesh geometry={HIT} visible={false} position={[0, 0.95, 0]} />
       {([-1, 1] as const).map((side, i) => (
         <group key={side} ref={(g) => void (legs.current[i] = g)} position={[side * 0.1, HIP, 0]}>
-          {/* The thigh, then the shin and shoe from the knee: rounded about the knee, so it stays closed when it bends. */}
-          <mesh geometry={THIGH} material={thigh} castShadow />
-          {look.bottoms === "shorts" ? <mesh geometry={SHORTS_LEG} material={paint(look.pants, 0.85, DoubleSide)} /> : null}
           <group ref={(g) => void (knees && (knees.current[i] = g))} position={[0, -0.43, 0]}>
-            <mesh geometry={SHIN} material={shin} castShadow />
-            <group ref={(g) => void (ankles && (ankles.current[i] = g))} position={[0, -0.36, 0]}>
-              <mesh geometry={SHOE} material={shoes} castShadow />
-            </group>
+            <group ref={(g) => void (ankles && (ankles.current[i] = g))} position={[0, -0.36, 0]} />
           </group>
         </group>
       ))}
-      {look.bottoms === "skirt" ? (
-        <mesh geometry={SKIRT} material={paint(look.pants, 0.85, DoubleSide)} scale={[1, 1, SKIRT_DEPTH]} castShadow />
-      ) : (
-        <mesh geometry={PELVIS} material={pants} scale={[1, 1, PELVIS_DEPTH]} />
-      )}
       <group ref={upper} position={[0, HIP, 0]}>
         <group position={[0, -HIP, 0]}>
-          <mesh geometry={TORSO} material={coat} scale={[look.build, 1, TORSO_DEPTH]} castShadow />
-          {look.top === "jacket" ? <mesh geometry={JACKET_FRONT} material={shirt} scale={[look.build, 1, TORSO_DEPTH]} /> : null}
-          {/* A small badge in the agent's accent colour. */}
-          <mesh geometry={BADGE} material={paint(look.accent, 0.6, 0, 0.25)} position={[0.1 * look.build, 1.3, 0.142]} />
           {([-1, 1] as const).map((side, i) => (
             <group key={side} ref={(g) => void (arms.current[i] = g)} position={[side * 0.27 * look.build, 1.42, 0]}>
-              {/* The upper arm, then the forearm and hand from the elbow. */}
-              <mesh geometry={UPPER_ARM} material={sleeve} castShadow />
-              {look.top === "tee" ? <mesh geometry={SLEEVE} material={shirt} /> : null}
               <group ref={(g) => void (elbows && (elbows.current[i] = g))} position={[0, -0.27, 0]}>
-                <mesh geometry={FOREARM} material={sleeve} castShadow />
-                <mesh name="hand" geometry={HAND} material={skin} position={[0, -0.27, 0]} />
                 {side === 1 ? held : null}
               </group>
               {side === 1 && folder ? (
@@ -560,38 +587,9 @@ export function Body({ look, legs, knees, ankles, elbows, held = null, arms, car
               {side === 1 && !folder && !card ? tool : null}
             </group>
           ))}
-          <mesh geometry={NECK} material={skin} position={[0, 1.55, 0]} />
-          <group ref={head} position={[0, 1.73, 0]}>
-            <mesh geometry={HEAD} material={skin} castShadow />
-            <mesh geometry={EYES} material={paint(FACE_DARK, 0.3)} />
-            <mesh geometry={GLINTS} material={paint(EYE_GLINT, 0.2, 0, 0.6)} />
-            <mesh geometry={BROWS} material={paint(look.hair, 0.9)} />
-            <mesh geometry={MOUTH} material={paint(LIPS, 0.6)} />
-            {HAIR[look.hairStyle] ? <mesh geometry={HAIR[look.hairStyle]!} material={paint(look.hair, 0.9, DoubleSide)} /> : null}
-            <Accessory look={look} />
-          </group>
+          <group ref={head} position={[0, 1.73, 0]} />
         </group>
       </group>
     </group>
   );
-}
-
-function Accessory({ look }: { look: Look }) {
-  switch (look.accessory) {
-    case "glasses":
-      return <mesh geometry={GLASSES} material={paint(FRAMES, 0.4)} />;
-    case "headphones":
-      return (
-        <group>
-          <mesh geometry={HEADBAND} material={paint(BAND, 0.5)} />
-          <mesh geometry={EARCUPS} material={paint(look.accent, 0.6)} />
-        </group>
-      );
-    case "cap":
-      return <mesh geometry={CAP} material={paint(look.accent, 0.8, DoubleSide)} />;
-    case "beanie":
-      return <mesh geometry={BEANIE} material={paint(look.accent, 0.95)} />;
-    case "none":
-      return null;
-  }
 }

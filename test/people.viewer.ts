@@ -8,6 +8,8 @@ import { BONES, P, POSE_LEN, poseBones } from "../src/ui/world/regions/beach/ath
 import { follow, player, sunbather, things } from "../src/ui/world/regions/beach/athletePeople.ts";
 import { SUN_LOOKS, sunPose } from "../src/ui/world/regions/beach/athleteSun.ts";
 import { makeRally, newFrame, rallyAt } from "../src/ui/world/regions/beach/rally.ts";
+import { colleague } from "../src/ui/world/people/office.ts";
+import { lookFor } from "../src/ui/world/look.ts";
 import { carving, sitting, standing, poles, type Manner } from "../src/ui/world/regions/mountain/skiPose.ts";
 import { skier } from "../src/ui/world/regions/mountain/skiPeople.ts";
 import { chair } from "../src/ui/world/regions/mountain/skiShapes.ts";
@@ -27,6 +29,8 @@ scene.add(sun);
 const floor = new Mesh(new PlaneGeometry(60, 60).rotateX(-Math.PI / 2), new MeshStandardMaterial({ color: "#e9e4da", roughness: 1 }));
 scene.add(floor);
 const store = new PeopleStore("people.glb");
+/** Eight agents, chosen to show each kind of clothes, hair and thing on the head. */
+const AGENTS: [id: string, name: string][] = (q.get("agents") ?? "").split(",").filter(Boolean).map((s) => s.split(":") as [string, string]);
 
 const M = new Matrix4(), pose = newPose();
 const EASY: Manner = { low: 0.4, wide: 0.5, phase: 1.2, scale: 1 };
@@ -67,10 +71,31 @@ async function main() {
   for (const o of seats) { scene.add(o); o.visible = false; }
   const at = (o: Mesh, x: number, y: number, z: number, yaw: number) => { o.visible = true; o.position.set(x, y, z); o.rotation.y = yaw; };
 
+  const office = await new PeopleStore("people-office.glb").use(gl).catch(() => null), looks = AGENTS.map(([id, name]) => lookFor(id, name));
+  const staff = office && new Crowd(office, looks.map((l, i) => colleague(l, i * 7 + 1)), "office");
+  if (staff) scene.add(staff.mesh);
+  const row = (z: number, yaw = 0) => looks.forEach((l, i) => {
+    const x = (i - 3.5) * 0.92, turn = yaw + (i % 2 ? 0.25 : -0.25);
+    const f = staff!.figure(i), w = l.who === "w" ? 0.9 : 1;
+    pose.hips.set(0.01, 0.999, -0.01); pose.yaw = pose.twist = 0; pose.tilt = 0.02; pose.bend = 0.04; pose.side = 0; pose.look.set(0.3, 1.6, 6);
+    for (const n of ["L", "R"] as const) { const k = n === "L" ? 1 : -1; pose.feet[n].at.set(k * 0.11, 0.089, n === "L" ? 0.03 : -0.02); pose.feet[n].yaw = k * 0.14; pose.feet[n].pitch = 0; pose.hands[n].at.set(k * 0.27 * w, 0.865, 0.05); pose.hands[n].axis.set(0, 0.1, 1); pose.hands[n].curl = 0.3; }
+    f.solve(pose);
+    // The lids, out of sight behind the eyes.
+    f.turn.gear_L.copy(f.turn.head); f.at.gear_L.copy(f.rest.head).negate().add(new Vector3(0, 0, name === "blink" ? 0 : -0.014)).applyQuaternion(f.turn.head).add(f.at.head);
+    staff!.show(i, true); staff!.write(i, M.compose(new Vector3(x, 0, z), new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), turn), new Vector3(l.height, l.height, l.height)));
+  });
+  let name = "";
+
   const camera = new PerspectiveCamera(40, W / H, 0.05, 200), frustum = new Frustum();
   const view = (from: [number, number, number], to: [number, number, number], fov = 40) => { camera.fov = fov; camera.position.set(...from); camera.lookAt(...to); camera.updateProjectionMatrix(); camera.updateMatrixWorld(); };
   const swap = (metres: number) => view([0, 1.45, (metres * H) / (2 * Math.tan(Math.PI / 9))], [0, 0.95, 0], 40);
   const views: Record<string, () => void> = {
+    staff: () => { row(0); view([0, 1.35, 6.3], [0, 0.98, 0], 40); },
+    staffback: () => { row(0, Math.PI); view([0, 1.35, 6.3], [0, 0.98, 0], 40); },
+    staffleft: () => { row(0); view([-1.9, 1.6, 2.3], [-1.9, 1.45, 0], 46); },
+    staffright: () => { row(0); view([1.9, 1.6, 2.3], [1.9, 1.45, 0], 46); },
+    blink: () => { row(0); view([-1.9, 1.75, 1.3], [-1.9, 1.68, 0], 40); },
+    staffhips: () => { row(0); view([1.0, 1.0, 1.9], [1.0, 0.85, 0], 46); },
     lineup: () => {
       asAthlete(0, READY, -2.05, 0, 0.3); asAthlete(1, READY, -1.0, 0, 0.1, 0.95);
       ski(2, "carve", 0.35, 0, 0, -0.45, 0.32); ski(3, "stand", 1.5, 0, 0, -0.25);
@@ -92,12 +117,14 @@ async function main() {
     },
     play: () => { rallyAt(script, Number(q.get("t") ?? 5), frame); void frame; view([6, 2.4, 6], [0, 1, 0]); },
   };
-  (window as unknown as { __shot: (n: string, size?: number) => number }).__shot = (name, size) => {
+  (window as unknown as { __shot: (n: string, size?: number) => number }).__shot = (shot, size) => {
+    name = shot;
+    looks.forEach((_, i) => staff?.show(i, false));
     for (const o of seats) o.visible = false;
     list.forEach((_, i) => crowd.show(i, false));
     views[name]!();
     frustum.setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    if (size !== undefined) crowd.sized(size);
+    if (size !== undefined) { crowd.sized(size); staff?.sized(size); }
     gl.render(scene, camera); gl.render(scene, camera);
     return gl.info.render.triangles;
   };

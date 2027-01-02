@@ -1,13 +1,15 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { sameProps } from "./sameProps.ts";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
-import { CylinderGeometry, LatheGeometry, MeshStandardMaterial, Vector2, type Group } from "three";
+import { CylinderGeometry, LatheGeometry, MeshStandardMaterial, Vector2, type Group, type PerspectiveCamera } from "three";
 import type { BuildingPlan, RouteFn } from "./building.ts";
-import { blend, Body, Bottle, HIGH_FIVE, liftRig, playRig, restGesture, restRig, samePlace, TO_MOUTH, turn, UP, type Joints } from "./Avatar.tsx";
+import { bear, blend, Body, Bottle, HIGH_FIVE, liftRig, playRig, restGesture, restRig, rigOf, samePlace, stride, TO_MOUTH, turn, UP, type Joints } from "./Avatar.tsx";
 import { inSight, useGym } from "./Gym.tsx";
-import { gestureAt, HIP, newPose, newReach } from "./gym.ts";
+import { BENCH_TOP, gestureAt, HIP, newPose, newReach } from "./gym.ts";
 import { textTexture } from "./label.ts";
 import { usePace } from "./Pace.tsx";
+import { STAFF } from "./people/staff.ts";
+import { useMember } from "./people/OfficePeople.tsx";
 import { Paddle, usePing } from "./PingPong.tsx";
 import { ballAt, newPing, newPlayer, PingEase, playerPose } from "./pingpong.ts";
 import { cheerAt, coolerAt, cornerWalk, cupAt, highFiveAt, regularLook, scheduleRegulars, VISIT, visitAt, type Placement, type Regulars } from "./regulars.ts";
@@ -30,6 +32,8 @@ const JUG = new LatheGeometry(([[0.03, 1.005], [0.035, 1.03], [0.09, 1.06], [0.1
 
 /** Sitting on a mat: the hips this high off the floor (metres). */
 const MAT_SEAT = 0.1;
+/** The mats' top. */
+const MAT_TOP = 0.016;
 
 export interface RegularCardInfo { name: string; where: "gym" | "pingpong" }
 
@@ -78,6 +82,7 @@ function RegularView({ placement, keeper, walk, onSelect }: RegularProps) {
   const body = useRef<Group>(null);
   const bottle = useRef<Group>(null);
   const joints: Joints = useMemo(() => ({ body, upper, head, legs, knees, ankles, arms, elbows }), []);
+  const member = useMember(regular.id, look);
   // They are there when the office opens, and walk when they move round, step aside or come back.
   const motion = useRef({ pos: [...spot.pos] as Vec2, yaw: spot.facing, path: [] as Vec2[], spot, phase: (regular.name.length * 1.7) % 10 });
   const scratch = useMemo(() => ({ pose: newPose(), reach: newReach(), hand: [0, 0, 0] as [number, number, number], player: newPlayer(), ball: newPing(), ease: new PingEase() }), []);
@@ -220,6 +225,17 @@ function RegularView({ placement, keeper, walk, onSelect }: RegularProps) {
       }
     }
     if (bottle.current) bottle.current.visible = sip > 0;
+    const person = member.current;
+    if (!person || !body.current) return;
+    const b = person.bearing, mat = !walking && !lift && !playing && act === "sit";
+    if (walking) stride(joints, t * 9, 1);
+    bear(person, g, look, lift ? (lift.lie ? "lie" : lift.sit ? "sit" : !lift.rest && !lift.carried ? "hang" : "stand") : mat ? "floor" : "stand", lift?.sit ? BENCH_TOP : MAT_TOP);
+    b.planted = !lift;
+    b.bar = !!lift && lift.grip > 0.5;
+    b.loose = lift || playing || sip > 0 || mat ? 0 : 1;
+    // The two at the cooler look at each other.
+    person.speaking = !walking && act === "cooler" && !!placement.partner;
+    STAFF.show(person, body.current, rigOf(joints), t, step, state.camera as PerspectiveCamera, state.gl);
   });
 
   const click = (e: ThreeEvent<MouseEvent>) => {

@@ -113,17 +113,18 @@ def face(P, N, p, j, woman):
     full = np.clip(1 - (x / 0.0245) ** 2, 0, 1)
     upper = (0.0066 if woman else 0.0052) * full * (1 - 0.22 * np.exp(-(x / 0.0035) ** 2))
     lower = (0.0084 if woman else 0.0072) * full
-    seam = y - 0.0229 - 7.0 * x * x
+    kind = p.get("smile", 0.0)
+    seam = y - 0.0229 - (7.0 + 8.5 * kind) * x * x
     d = np.where(seam > 0, seam - upper, -seam - lower)
     lips = smoothstep(0.0011, -0.0011, d) * (z > 0.08) * (full > 0)
     c = mix(c, srgb("#b9655b" if woman else "#b0705c"), (0.74 if woman else 0.55) * lips)
     line = np.exp(-((x / 0.025) ** 4 + (seam / 0.0009) ** 2)) * (z > 0.08)
     c = mix(c, srgb("#6b332a"), 0.75 * line)
-    c = mix(c, c * 0.66, 0.5 * spot(0.031, 0.088, 0.09, (0.022, 0.013, 0.03)))
+    c = mix(c, c * 0.66, (0.5 - 0.22 * kind) * spot(0.031, 0.088, 0.09, (0.022, 0.013, 0.03)))
     ring = np.exp(-((np.sqrt(((x - 0.031) / 0.0142) ** 2 + ((y - 0.0838) / 0.0062) ** 2) - 1) / 0.17) ** 2) * (z > 0.07) * np.where(y > 0.0838, 1, 0.4)
     c = mix(c, srgb("#2b1813"), ring * (0.82 if woman else 0.5))
     c = mix(c, srgb("#4a2018"), np.clip(1.1 * spot(0.0062, 0.0462, 0.1045, (0.004, 0.0035, 0.006)), 0, 0.9))
-    brow = np.exp(-(((x - 0.031) / 0.0185) ** 4 + ((y - 0.1100 + 9.0 * (x - 0.029) ** 2) / (0.0032 if woman else 0.0046)) ** 2)) * (z > 0.06)
+    brow = np.exp(-(((x - 0.031) / 0.0185) ** 4 + ((y - 0.1100 + 9.0 * (x - 0.029) ** 2 - kind * (0.0028 - 0.07 * (x - 0.031))) / ((0.0032 if woman else 0.0046) - 0.0006 * kind)) ** 2)) * (z > 0.06)
     mask = np.clip(brow * (0.85 + 0.25 * noise(P, 0.002, 9, 1)), 0, 1)
     # The scalp darkens into the hair.
     line = wear.hairline((q[:, 0], y, z))

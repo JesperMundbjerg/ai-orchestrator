@@ -25,6 +25,8 @@ export interface Grip {
   axis: Vector3;
   /** 0 an open hand, 1 a fist round a rod's handle. */
   curl: number;
+  /** Where the elbow points, if it is known. */
+  pole?: Vector3;
 }
 export interface Pose {
   /** The pelvis, its turn and its tip backward. */
@@ -153,7 +155,7 @@ export class Figure {
     const a0 = v().copy(rest[`fingers_${n}`]).sub(rest[hand]).normalize(), f0 = v(0, 0, 1);
     const p0 = v().crossVectors(a0, f0).multiplyScalar(s);
     const axis = v().copy(g.axis).normalize();
-    const pole = v(s * 0.55, -1, -0.35).applyQuaternion(turn.chest);
+    const pole = g.pole ?? v(s * 0.55, -1, -0.35).applyQuaternion(turn.chest);
     // The hand lies across what it holds, as near as it can in line with the forearm: settled in a few rounds.
     const wrist = v().copy(g.at), along = v(), palm = v();
     const elbow = v().copy(at[upper]).addScaledVector(pole, 0.2);

@@ -93,7 +93,7 @@ const SWAP = BONES.map((b) => (b.endsWith("_L") ? BONES.indexOf(b.replace("_L", 
 
 /**
  * Parts as one geometry, at size `size` (0 the largest). A part is its name, or `name:cut` without what the cut's
- * clothes cover; one modelled for the left side only comes with its mirror image.
+ * clothes cover; one modelled for the left side only comes with its mirror image. No parts are a triangle of no size.
  */
 export function assemble(model: PeopleModel, names: readonly string[], size: number): BufferGeometry {
   const wanted = names.flatMap((name) => {
@@ -102,7 +102,7 @@ export function assemble(model: PeopleModel, names: readonly string[], size: num
     if (!range) throw new Error(`the people model has no ${name}`);
     return (part.mirror ? [false, true] : [false]).map((mirror) => ({ range, mirror }));
   });
-  const vertices = wanted.reduce((n, w) => n + w.range[1], 0), indices = wanted.reduce((n, w) => n + w.range[3], 0);
+  const vertices = wanted.reduce((n, w) => n + w.range[1], 0) || 3, indices = wanted.reduce((n, w) => n + w.range[3], 0) || 3;
   const from = model.geometry.attributes, all = model.geometry.index!;
   const position = new Int16Array(vertices * 4), normal = new Int8Array(vertices * 4), uv = new Uint16Array(vertices * 2);
   const bones = new Uint8Array(vertices * 4), shares = new Uint8Array(vertices * 4), look = new Uint8Array(vertices * 4), index = new Uint32Array(indices);

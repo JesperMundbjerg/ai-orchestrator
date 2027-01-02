@@ -1,7 +1,7 @@
 // A beach-volleyball athlete's skeleton: 22 rigid bones, their joint angles (a pose) and the
 // forward kinematics that turn a pose into one 4×4 matrix per bone. Pure: no three.js, no React, no
 // allocation after module load. rally.ts poses the athletes; Players.tsx draws them, every vertex
-// of an athlete bound to one bone (athleteShapes.ts), the matrices read from a small texture.
+// of an athlete bound to one bone (people/, athletePeople.ts), the matrices read from a small texture.
 //
 // Frames: an athlete stands facing +z with y up, so its left side is +x. The root is the pelvis,
 // placed in plan at (x, z) and turned by `yaw` about y (three's rotation.y: yaw 0 faces +z, π/2

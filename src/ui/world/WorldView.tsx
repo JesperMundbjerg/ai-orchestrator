@@ -15,6 +15,7 @@ import { needsYou } from "../queue.ts";
 import { SignInWarning } from "../components/SignInWarning.tsx";
 import { officeLine } from "../talk/status.ts";
 import { Avatar } from "./Avatar.tsx";
+import { OfficePeople } from "./people/OfficePeople.tsx";
 import { followingQuestions } from "./chat.ts";
 import { crafters } from "./crafts.ts";
 import { lookFor } from "./look.ts";
@@ -632,6 +633,7 @@ function Scene({ office, plan, world, agents, teams, waiting, arrivals, talk, ca
       <GamesScene plan={gamePlan} />
       <GymScene plan={stage} />
       <PingScene plan={stage} />
+      <OfficePeople />
       <RegularsScene plan={plan} regulars={regulars} walk={walk} onSelect={onRegular} />
       <Jars corners={office.corners} usage={world.usage} />
       {world.agents.map((a) => {
