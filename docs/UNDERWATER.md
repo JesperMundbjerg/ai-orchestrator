@@ -13,7 +13,7 @@ The land is a height function and cannot hold a cave, so the caves are a space o
 | `gradient(x, y, z, out)` | The way to open water, unit length: a wall's normal |
 | `spaceAt(x, y, z)` | `"tunnels"` or the world a point is in |
 | `arrivals(world)` | Where the tunnels come in: the point, the direction in, the radius. Keep `r` + 2 m round each free, and 8 m on |
-| `LINES`, `onLine` | The tunnels' centre lines, and the nearest place on one |
+| `LINES`, `onLine` | The tunnels' centre lines, and the nearest place on one. Long ones widen and narrow, and `pockets` are their side niches and blind shafts: places for a find or a light |
 | `MOUTHS` | The seven mouths in the lakes' beds: place, radius, bed |
 
 A hall is an ellipsoid cut flat at `floor`; at the floor its free radius is about 0.8 of `reach`, and it is widest a third of the way up. To stand something on the floor, step down from `floor + 3` until `distance` is 0 (the floor is rough by up to half a metre). To change a hall, ask deep-core: swimming, the camera and the walls all follow from this file.

@@ -32,6 +32,7 @@ export function chunksOf(space: SpaceId, cell = CELL_OF[space]): [number, number
     const half = (size * Math.sqrt(3)) / 2;
     for (const l of LINES) cover(...l.box, (x, y, z) => {
       for (let i = 0; i < l.at.length; i += 4) if (Math.hypot(x - l.at[i]!, y - l.at[i + 1]!, z - l.at[i + 2]!) < half + l.at[i + 3]! + 1.5) return true;
+      for (const c of l.pockets) if (Math.hypot(x - c[3], y - c[4], z - c[5]) < half + c[6] + 2.5) return true;
       return false;
     });
     for (const h of ROOMS) cover(h.x - h.reach - pad, h.floor - pad, h.z - h.reach - pad, h.x + h.reach + pad, h.ceiling + pad, h.z + h.reach + pad, all);

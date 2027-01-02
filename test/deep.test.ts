@@ -18,6 +18,17 @@ test("every passage is free water all along its line, wide enough to swim", () =
   for (const l of LINES) for (let i = 0; i < l.at.length; i += 4) assert.ok(distance(l.at[i]!, l.at[i + 1]!, l.at[i + 2]!) > 2.8, `${l.id} at ${l.along[i / 4]!.toFixed(0)} m`);
 });
 
+test("the long tunnels change on the way: chambers and narrows, and niches and blind shafts that are open water", () => {
+  const long = LINES.filter((l) => l.length > 80);
+  assert.ok(long.length >= 6);
+  for (const l of long) {
+    const r = [...l.along.keys()].map((i) => l.at[i * 4 + 3]!);
+    assert.ok(Math.max(...r) - Math.min(...r) > 1.5, l.id);
+    assert.ok(l.pockets.length >= 1, l.id);
+    for (const c of l.pockets) { assert.ok(distance(c[3], c[4], c[5]) > 1.2, `${l.id}: room in its end`); assert.equal(spaceAt(c[3], c[4], c[5]), "tunnels"); }
+  }
+});
+
 test("rock lies between the land and every cave, but at the mouths", () => {
   for (let x = -260; x <= 260; x += 3) for (let z = -260; z <= 260; z += 3) {
     if (MOUTHS.some((m) => Math.hypot(x - m.x, z - m.z) < m.r + 4)) continue;

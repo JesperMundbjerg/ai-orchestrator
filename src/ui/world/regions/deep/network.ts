@@ -96,6 +96,9 @@ const join = (a: number, b: number, k: number) => {
   return Math.max(a, b) + h * h * k * 0.25;
 };
 
+export type Pocket = readonly [number, number, number, number, number, number, number];
+/** A passage longer than this widens and narrows on its way, and has pockets about every `EVERY` metres. */
+const LONG = 80, EVERY = 26;
 /** A passage's centreline, a Catmull-Rom curve sampled about every `STEP` metres: x, y, z, radius each. */
 const STEP = 2;
 export interface Line {
@@ -105,7 +108,9 @@ export interface Line {
   /** Metres along it at each sample. */
   along: Float64Array;
   length: number;
-  /** Its box, the radius included. */
+  /** Side niches and blind shafts off it: two ends and a radius each (ax, ay, az, bx, by, bz, r). Somewhere for a find, a glow, a window of light. */
+  pockets: readonly Pocket[];
+  /** Its box, the radius included, its pockets too. */
   box: [number, number, number, number, number, number];
 }
 function sample(p: Passage): Line {
@@ -123,12 +128,28 @@ function sample(p: Passage): Line {
   out.push(...p.points.at(-1)!);
   const at = new Float64Array(out), along = new Float64Array(at.length / 4);
   const box: Line["box"] = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let i = 1; i < along.length; i++) along[i] = along[i - 1]! + Math.hypot(at[i * 4]! - at[i * 4 - 4]!, at[i * 4 + 1]! - at[i * 4 - 3]!, at[i * 4 + 2]! - at[i * 4 - 2]!);
+  const length = along.at(-1)!, pockets: Pocket[] = [];
+  const turn = p.id.length * 7.3;
+  if (length > LONG) {
+    for (let i = 0; i < along.length; i++) {
+      // Chambers and narrows, none within 14 m of an end.
+      const s = along[i]!, calm = smooth((Math.min(s, length - s) - 14) / 12);
+      at[i * 4 + 3]! += calm * (0.7 + 1.3 * Math.sin(s / 7.5 + turn));
+    }
+    for (let k = 0, s = 30; s < length - 26; k++, s += EVERY) {
+      const i = along.findIndex((v) => v >= s), x = at[i * 4]!, y = at[i * 4 + 1]!, z = at[i * 4 + 2]!, r = at[i * 4 + 3]!;
+      const dx = at[i * 4 + 4]! - x, dz = at[i * 4 + 6]! - z, flat = Math.hypot(dx, dz) || 1, side = k % 2 ? 1 : -1;
+      if (k % 3 === 2) pockets.push([x, y + r, z, x + 1.5 * side, y + r + 5.5, z + 1, 2.2]);
+      else pockets.push([x - (dz / flat) * side * r, y - 0.6, z + (dx / flat) * side * r, x - (dz / flat) * side * (r + 3.5), y - 0.2, z + (dx / flat) * side * (r + 3.5), 2.5]);
+    }
+  }
+  for (const c of pockets) for (let k = 0; k < 3; k++) { box[k] = Math.min(box[k]!, c[k]! - c[6], c[k + 3]! - c[6]); box[k + 3] = Math.max(box[k + 3]!, c[k]! + c[6], c[k + 3]! + c[6]); }
   for (let i = 0; i < along.length; i++) {
     const r = at[i * 4 + 3]!;
     for (let k = 0; k < 3; k++) { box[k] = Math.min(box[k]!, at[i * 4 + k]! - r); box[k + 3] = Math.max(box[k + 3]!, at[i * 4 + k]! + r); }
-    if (i) along[i] = along[i - 1]! + Math.hypot(at[i * 4]! - at[i * 4 - 4]!, at[i * 4 + 1]! - at[i * 4 - 3]!, at[i * 4 + 2]! - at[i * 4 - 2]!);
   }
-  return { id: p.id, from: p.from, to: p.to, at, along, length: along.at(-1)!, box };
+  return { id: p.id, from: p.from, to: p.to, at, along, length, pockets, box };
 }
 export const LINES: readonly Line[] = PASSAGES.map(sample);
 const HALLS: readonly Hall[] = [...Object.values(WORLDS), ...ROOMS];
@@ -163,10 +184,15 @@ export function inHall(h: Hall, x: number, y: number, z: number): number {
   const f = y - h.floor + noise3(x / 9, 3, z / 9) * h.rough * 0.25;
   return -join(-d, -f, 3);
 }
+/** Metres from a point to the line between a pocket's two ends. */
+function apart(c: readonly number[], x: number, y: number, z: number): number {
+  const ax = c[0]!, ay = c[1]!, az = c[2]!, bx = c[3]! - ax, by = c[4]! - ay, bz = c[5]! - az;
+  const t = Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by + (z - az) * bz) / (bx * bx + by * by + bz * bz)));
+  return Math.hypot(x - ax - bx * t, y - ay - by * t, z - az - bz * t);
+}
+const TRENCH_LINE = [...TRENCH.a, ...TRENCH.b];
 function inTrench(x: number, y: number, z: number): number {
-  const { a, b, r } = TRENCH, bx = b[0] - a[0], by = b[1] - a[1], bz = b[2] - a[2];
-  const t = Math.max(0, Math.min(1, ((x - a[0]) * bx + (y - a[1]) * by + (z - a[2]) * bz) / (bx * bx + by * by + bz * bz)));
-  return r - Math.hypot(x - a[0] - bx * t, y - a[1] - by * t, z - a[2] - bz * t) + noise3(x / 6, y / 6, z / 6) * 1.2;
+  return TRENCH.r - apart(TRENCH_LINE, x, y, z) + noise3(x / 6, y / 6, z / 6) * 1.2;
 }
 
 /** At a mouth the shaft is exactly round, so the hole in the lake's bed (holes.ts) and the walls below it meet. */
@@ -194,7 +220,11 @@ export function distance(x: number, y: number, z: number): number {
     const out = outside(l.box, x, y, z);
     // Too far to matter, even to the rounding where two join.
     if (out > 14 || 3.6 - out < d) continue;
-    const own = onLine(l, x, y, z).inside + rough;
+    let own = onLine(l, x, y, z).inside + rough;
+    for (const c of l.pockets) {
+      if (Math.abs(x - c[0]) > 16 || Math.abs(z - c[2]) > 16 || Math.abs(y - c[1]) > 20) continue;
+      own = join(own, c[6] - apart(c, x, y, z) + rough * 1.6, 2);
+    }
     d = d === -Infinity ? own : join(d, own, 3);
   }
   return d === -Infinity ? DEEP_ROCK : Math.max(d, DEEP_ROCK);
