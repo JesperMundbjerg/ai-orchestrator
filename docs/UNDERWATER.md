@@ -24,7 +24,7 @@ A hall is an ellipsoid cut flat at `floor`; at the floor its free radius is abou
 2. It is mounted when the swimmer is within 75 m of your world *along the tunnels*, and unmounted beyond 130 m or 20 s after leaving the water. Nothing mounts from walking above. Dispose of everything on unmount.
 3. Put it all in one group named `Deep — <id>` (`WORLD.byId(id).scene.root`), added to the scene, hidden while the camera is above the water. **The name must start with "Deep"**: deep in a cave, every object at the top of the scene that does not (or with "founder-", the animal and its gear) is left out of the render (the land, the forest, the office).
 4. Compile off to the side (`gl.compileAsync`) before you show it. Add no three.js lights.
-5. Your region's entry (bounds, Areas place, budget) is in `regions/deep/region.ts`. The budget is a ceiling for the whole drawing; the view's own is 120 calls and 250k triangles.
+5. Your region's entry (bounds, Areas place, budget) is in `regions/deep/region.ts`. Your place in the Areas menu is written there too, and shows once you add your id to `BUILT` in that file. The budget is a ceiling for the whole drawing; the view's own is 120 calls and 250k triangles.
 
 The walls, in your own stone ([UNDERWATER-LOOK.md](UNDERWATER-LOOK.md)), built in a worker and added one chunk a frame, nearest first, only as far ahead as you ask:
 

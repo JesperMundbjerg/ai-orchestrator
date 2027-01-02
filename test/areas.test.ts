@@ -7,6 +7,7 @@ import { GAUGE, SkiArea, placement } from "../src/ui/world/regions/mountain/ski.
 import { pairAt } from "../src/ui/world/regions/mountain/descent.ts";
 import { ground, WATER } from "../src/ui/world/wilds/land.ts";
 import { BOTTOM, TOP, liftDistance, runDistance, snowWeight } from "../src/ui/world/regions/mountain/mountain.ts";
+import { BUILT } from "../src/ui/world/regions/deep/region.ts";
 
 const office = planBuilding([], [], []);
 const bounds = office.bounds;
@@ -18,7 +19,7 @@ function sighting(p: Place, x: number, z: number) {
 }
 
 test("the areas are one list of named places, each a real place to stand and look from", () => {
-  assert.deepEqual(AREAS.map((a) => a.id), ["office", "front-door", "mountain", "lift-base", "beach", "fishing", "glow-cavern", "atlantis", "the-deep"]);
+  assert.deepEqual(AREAS.map((a) => a.id), ["office", "front-door", "mountain", "lift-base", "beach", "fishing", ...BUILT]);
   assert.equal(new Set(AREAS.map((a) => a.label)).size, AREAS.length);
   for (const area of AREAS) {
     assert.ok(area.label && area.hint, area.id);

@@ -7,8 +7,14 @@ import { BASIN, carved, LINES, MOUTHS, RIM, WORLDS, type Mouth, type WorldId } f
 /** What any cave may cost with everything in view, a world and its tunnels together (PLAN's budget is for the view; this is the world's own). */
 const WORLD_BUDGET: Budget = { calls: 220, triangles: 250000, instances: 4000 };
 
+/** The worlds their builders have made. Only these have their place in the Areas menu: a builder adds their own with their drawing (regions/draw.ts). The others can be swum to. */
+export const BUILT: readonly WorldId[] = [];
+
 const around = (id: WorldId): Bounds => { const h = WORLDS[id], r = h.reach + 4; return { minX: h.x - r, maxX: h.x + r, minZ: h.z - r, maxZ: h.z + r }; };
-const world = (id: WorldId, name: string, area: Omit<Area, "id">): Region => ({ id, name, bounds: around(id), areas: [{ id, ...area }], budget: WORLD_BUDGET, scene: { root: `Deep — ${id}` } });
+const places: Partial<Record<WorldId, Area["place"]>> = {};
+/** Where the Areas menu arrives in a world, whether or not it is in the menu yet. */
+export const arrivalIn = (id: WorldId) => places[id]!;
+const world = (id: WorldId, name: string, area: Omit<Area, "id">): Region => ((places[id] = area.place), { id, name, bounds: around(id), areas: BUILT.includes(id) ? [{ id, ...area }] : [], budget: WORLD_BUDGET, scene: { root: `Deep — ${id}` } });
 
 /** Each arrival is where a tunnel comes in, looking into the hall. */
 export const glowCavern = world("glow-cavern", "The glowing cavern", {

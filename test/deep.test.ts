@@ -8,7 +8,7 @@ import { locate, look, nodesApart, toDaylight, toRegion, toWorlds, where } from 
 import { BODY, divable, easeReach, free, LENS, lensUnder, reachOf, settleIn, swim, swimFloor } from "../src/ui/world/regions/deep/swim.ts";
 import { addSolid, capsules, solidsAt } from "../src/ui/world/regions/deep/swimSolids.ts";
 import { chunksOf, wallChunk } from "../src/ui/world/regions/deep/networkWalls.ts";
-import { AREAS } from "../src/ui/world/areas.ts";
+import { arrivalIn } from "../src/ui/world/regions/deep/region.ts";
 
 const plan = planBuilding([], [], []), office = plan.bounds;
 const ground = (x: number, z: number) => groundAt(x, z, office);
@@ -196,7 +196,7 @@ test("the walls lie on the distance, face the water, and every edge inside a chu
 
 test("arriving from the Areas menu is in the world's own free water", () => {
   for (const id of WORLD_IDS) {
-    const p = AREAS.find((a) => a.id === id)!.place(plan);
+    const p = arrivalIn(id)(plan);
     assert.ok(p.under !== undefined && spaceAt(p.pos[0], p.under, p.pos[1]) === id && distance(p.pos[0], p.under, p.pos[1]) > 3, id);
   }
 });
