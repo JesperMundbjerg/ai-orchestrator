@@ -118,6 +118,16 @@ A CPU profile of the still garden with 16 agents at work, 2026-12-23: 83 % of th
 
 `Body` alone is 317 and 259 of them, some 14 meshes a person.
 
+Since 2027-01-02 everybody in the office (agents, helpers, regulars) is one draw call, plus one for their shadows when those are drawn ([PEOPLE](PEOPLE.md)); what they hold, their tags and their lamps are still drawn one by one. So the table and the shadow pass's count below are the record of their date. Measured in a made-up office of 46 agents (`PEOPLE_COST=1 node test/people-office.browser.mjs`, 1728 × 1080 at 2x), before → after, the whole view:
+
+| | Draw calls | The page's time a second, still view |
+|---|---:|---:|
+| A team's room | 1,160 → 194 | 186 → 154 ms |
+| The sofa | 850 → 159 | 178 → 149 ms |
+| The ping pong table | 1,580 → 270 | 188 → 164 ms |
+
+The GPU's time a frame stayed the same within the noise, 7.5 to 10 ms.
+
 The shadow pass added 353 calls each time it is drawn, five times a second at most; 268 of them are `Body`.
 
 ### The regulars ask for frames only while in view
