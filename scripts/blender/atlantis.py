@@ -1,10 +1,10 @@
-# Atlantis's kit (docs/ATLANTIS.md): every piece of the city in one GLB, one packed mesh, sixteen painted stuffs in two
+# Atlantis's kit (docs/ATLANTIS.md): every piece of the city in one GLB, one packed mesh, nineteen painted stuffs in two
 # tall pictures. Drawn by src/ui/world/regions/atlantis/.
 #
 #   /opt/homebrew/bin/blender -b --factory-startup -P scripts/blender/atlantis.py -- [--out f.glb] [--quick]
 #
 # Headless only. Deterministic: seeded noise, no clock; the same Blender build gives the same GLB. Nothing is downloaded
-# and nothing in the GLB is edited by hand. atlantis_town.py, _hill.py and _statue.py make the pieces with
+# and nothing in the GLB is edited by hand. atlantis_town.py, _hill.py, _statue.py and _growth.py make the pieces with
 # atlantis_build.py, atlantis_paint.py the stuffs. The city's measures are read from plan.ts, so they are in one place.
 # --quick leaves out how open each vertex lies (for a first look).
 #
@@ -22,6 +22,7 @@ import numpy as np
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import atlantis_growth  # noqa: E402
 import atlantis_hill  # noqa: E402
 import atlantis_paint  # noqa: E402
 import atlantis_statue  # noqa: E402
@@ -48,7 +49,7 @@ def measures():
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     ranges, parts, verts, indices = {}, [], 0, 0
-    both = atlantis_town.models() + atlantis_statue.models()
+    both = atlantis_town.models() + atlantis_statue.models() + atlantis_growth.models()
     for name, make, ground in both + atlantis_hill.models(measures()):
         seed = sum(ord(c) * (i + 1) for i, c in enumerate(name))
         row = []
@@ -77,7 +78,7 @@ def main():
     uv = np.round(np.clip(cat("uv"), 0, UV) / UV * 65535).astype("<u2")
     colour = np.round(np.clip(np.column_stack([cat("tint") / TINT, cat("open")]), 0, 1) * 255).astype("u1")
     stuff = np.zeros((verts, 4), dtype="u1")
-    stuff[:, 0], stuff[:, 1], stuff[:, 2] = cat("layer"), np.round(cat("glow")), cat("under")
+    stuff[:, 0], stuff[:, 1], stuff[:, 2], stuff[:, 3] = cat("layer"), np.round(cat("glow")), cat("under"), np.round(cat("sway") * 255)
     index = np.concatenate([m["index"].reshape(-1) for m in parts]).astype("<u2")
     streams = [pos, normals, uv, colour, stuff, index]
     with tempfile.TemporaryDirectory() as folder:

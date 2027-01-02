@@ -37,7 +37,8 @@ export const VIADUCT = { angle: 270, from: 62, to: 23, top: 10, half: 1.7, span:
 
 export type Kind =
   | "house-a" | "house-b" | "house-c" | "house-d" | "house-ruin" | "facade" | "mound" | "tower" | "tower-broken" | "beacon" | "gate" | "bridge" | "bridge-broken"
-  | "stoa" | "stoa-broken" | "statue" | "statue-queen" | "statue-fallen" | "column" | "column-broken" | "drum" | "block" | "lamp" | "crystal" | "crack";
+  | "stoa" | "stoa-broken" | "statue" | "statue-queen" | "statue-fallen" | "column" | "column-broken" | "drum" | "block" | "lamp" | "crystal" | "crack" | Growth;
+export type Growth = "weed" | "kelp" | "staghorn" | "fan" | "brain" | "table" | "sponge";
 export interface Piece {
   kind: Kind;
   x: number; y: number; z: number;
@@ -77,6 +78,12 @@ function roofAt(x: number, z: number, r: number): number {
     low = y;
   }
   return low;
+}
+/** The cavern's own uneven bed at a place, metres over the hall's floor: under the canals, the lanes and all that lies in them. */
+export function bedAt(x: number, z: number): number {
+  let y = 1.5;
+  while (y > -1.5 && distance(ORIGIN.x + x, ORIGIN.y + y, ORIGIN.z + z) > 0) y -= 0.05;
+  return y;
 }
 /** The cracks in the roof that let the day in: where, how wide, and the place on the ground each shines at. */
 export const CRACKS = ([[-22, 3, 9, 5, 0], [-42, -32, 6.5, -44, -24], [34, 26, 8, 38, 32], [16, -42, 7, 22, -48]] as const).map(([x, z, r, tx, tz]) => ({ x, y: roofAt(x, z, r * 0.8), z, r, to: { x: tx, z: tz } }));
@@ -194,7 +201,7 @@ function build(): Piece[] {
   for (let i = 0; i < 64; i++) {
     const deg = hash(i, 301) * 360, r = [TERRACES[0].r + 0.7, A.inner - 0.5, A.outer + 0.5, B.inner - 0.5, B.outer + 0.6][i % 5]!, [x, z] = polar(deg, r), big = 0.6 + hash(i, 302) * 0.8;
     if (Math.abs(z) < GRAND + 1 && x < 0) continue;
-    put("crystal", x, 0, z, hash(i, 303) * 6.28, [big, big, big]);
+    put("crystal", x, bedAt(x, z), z, hash(i, 303) * 6.28, [big, big, big]);
   }
   for (const side of [-1, 1]) for (let x = -56; x < -33; x += 5.7) if (x < -B.inner - 1 || x > -A.outer + 1) put("crystal", x, 0, side * (GRAND - 0.4), x, [0.8, 0.8, 0.8]);
   for (const [i, c] of CRACKS.entries()) put("crack", c.x, c.y - 1.6, c.z, i * 1.9, [c.r / 5, 1, c.r / 5]);
@@ -204,8 +211,70 @@ function build(): Piece[] {
     const deg = hash(i, 201) * 360, where = hash(i, 202), r = where < 0.35 ? 26 + hash(i, 203) * 4 : where < 0.75 ? 41 + hash(i, 203) * 5 : 59.5 + hash(i, 203) * 4;
     const [x, z] = polar(deg, r), big = 0.6 + hash(i, 204) * 0.9;
     if (Math.abs(z) < GRAND && x < 0) continue;
-    put(hash(i, 205) < 0.4 ? "drum" : "block", x, 0.25 * big, z, hash(i, 206) * 6.28, [big, big, big], [(hash(i, 207) - 0.5) * 1.2, (hash(i, 208) - 0.5) * 1.2]);
+    put(hash(i, 205) < 0.4 ? "drum" : "block", x, bedAt(x, z) + 0.25 * big, z, hash(i, 206) * 6.28, [big, big, big], [(hash(i, 207) - 0.5) * 1.2, (hash(i, 208) - 0.5) * 1.2]);
   }
   return out;
 }
-export const PIECES: readonly Piece[] = build();
+
+/** The ground at a place, metres over the hall's floor: the canals' beds, the rings, the hill, the cliff's terraces. */
+export function groundAt(x: number, z: number): number {
+  const r = Math.hypot(x, z);
+  if (r >= CLIFF[2].inner) return CLIFF[2].top;
+  if (r >= CLIFF[1].inner) return CLIFF[1].top;
+  if (r >= CLIFF[0].inner) return CLIFF[0].top;
+  if (x < STAIRS.to && Math.abs(z) < GRAND) return 0;
+  if (r <= TERRACES[2].r) return TERRACES[2].top;
+  if (r <= TERRACES[1].r) return TERRACES[1].top;
+  if (r <= TERRACES[0].r) return TERRACES[0].top;
+  return r >= RINGS.a.inner && r <= RINGS.a.outer ? RINGS.a.top : r >= RINGS.b.inner && r <= RINGS.b.outer ? RINGS.b.top : 0;
+}
+
+/** What grows: weed over the ledges, kelp in the canals, corals in gardens of their own where nobody walked. */
+function grown(): Piece[] {
+  const out: Piece[] = [];
+  let n = 0;
+  const put = (kind: Growth, x: number, y: number, z: number, yaw: number, big: number, tall = big) => out.push({ kind, x, y, z, yaw, size: [big, tall, big], seed: hash(n++, 401) });
+  const open = (deg: number) => GAPS.every((g) => apart(deg, g.at) > g.half + 2);
+  // Ledges: radius, height, which way they face.
+  const ledges = [
+    [RINGS.a.outer, RINGS.a.top, "out", 30], [RINGS.a.inner, RINGS.a.top, "in", 18], [RINGS.b.inner, RINGS.b.top, "in", 32], [RINGS.b.outer, RINGS.b.top, "out", 20],
+    [TERRACES[0].r, TERRACES[0].top, "out", 16], [TERRACES[1].r, TERRACES[1].top, "out", 16], [TERRACES[2].r, TERRACES[2].top, "out", 12], [CLIFF[0].inner, CLIFF[0].top, "in", 20], [CLIFF[1].inner, CLIFF[1].top, "in", 20],
+  ] as const;
+  for (const [k, [r, top, way, many]] of ledges.entries()) for (let i = 0; i < many; i++) {
+    // (in patches of two or three, not evenly)
+    const patch = hash(Math.floor(i / 3), 410 + k) * 360, deg = (patch + (i % 3) * (2.1 / r) / RAD) % 360, [x, z] = polar(deg, r);
+    if ((x < 0 && Math.abs(z) < GRAND + 2.4) || (r > 60 && !open(deg)) || BRIDGES.some((b) => apart(deg, b.at) < 4)) continue;
+    const big = 0.75 + hash(i, 430 + k) * 0.6;
+    put("weed", x, top, z, facing(deg, way), big, big * (0.7 + hash(i, 450 + k) * 0.55));
+  }
+  for (const side of [-1, 1]) for (let i = 0; i < 9; i++) {
+    const x = i < 4 ? -57 + i * 2.6 : -39.6 + (i - 4) * 1.9;
+    if (hash(i, 470 + side) < 0.7) put("weed", x, i < 4 ? RINGS.b.top : RINGS.a.top, side * GRAND, side > 0 ? 0 : Math.PI, 0.8 + hash(i, 472 + side) * 0.5);
+  }
+  for (const side of [-1, 1]) for (let i = 0; i < 9; i++) if (hash(i, 480 + side) < 0.6) put("weed", side * (VIADUCT.half + 0.05), VIADUCT.top, -28 - i * 3.9, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0.9 + hash(i, 482) * 0.5);
+  for (let i = 0; i < 46; i++) {
+    const deg = (hash(Math.floor(i / 3), 501) * 360 + (i % 3) * 3.2) % 360, r = [26.6, 29.6, 41.5, 45.6, 59.4][Math.floor(i / 3) % 5]! + hash(i, 502) * 0.9 - 0.45, [x, z] = polar(deg, r);
+    if ((x < 0 && Math.abs(z) < GRAND + 3) || !open(deg)) continue;
+    put("kelp", x, bedAt(x, z) - 0.05, z, hash(i, 503) * 6.28, 0.75 + hash(i, 504) * 0.55, r > 30 && r < 46 ? 0.6 + hash(i, 505) * 0.5 : 0.8 + hash(i, 505) * 0.9);
+  }
+  const KINDS: readonly Growth[] = ["staghorn", "brain", "table", "fan", "sponge", "staghorn", "fan"];
+  // Gardens: the grand canal's feet, the beds, the terraces' corners.
+  const gardens: [number, number][] = [[-29.5, 7.6], [-29.5, -7.6], [-44, 8.4], [-44, -8.2], [-60, 9.5], [-60.5, -9.5], [-33.4, 4.1], [-40.2, -4.3], [-48.5, 4.2], [-54.5, -4.2], [-36, -4.4], [-28.6, 10.5], [-28.4, -11]];
+  for (let i = 0; i < 74; i++) {
+    const deg = hash(i, 520) * 360, r = [28, 41.8, 60, 23.2, 45.4, 18.4, 27.5, 41.6, 59.6, 45.2][i % 10]!;
+    const at = polar(deg, r);
+    if ((at[0] < 0 && Math.abs(at[1]) < GRAND + 3) || !open(deg)) continue;
+    gardens.push(at);
+  }
+  for (const [i, [gx, gz]] of gardens.entries()) for (let k = 0; k < 5; k++) {
+    const a = hash(i * 7 + k, 531) * 6.28, d = k ? 0.9 + hash(i * 7 + k, 532) * 1.5 : 0, r = Math.hypot(gx, gz), x0 = gx + Math.cos(a) * d, z0 = gz + Math.sin(a) * d;
+    // (kept on the garden's own floor)
+    const y = groundAt(gx, gz), [x, z] = groundAt(x0, z0) === y && Math.hypot(x0, z0) < 74 ? [x0, z0] : [gx, gz];
+    // (and out of the swimmer's lane up the grand canal)
+    if ((k && x === gx) || (x < STAIRS.from && Math.abs(z) < GRAND - 2.4)) continue;
+    put(KINDS[Math.floor(hash(i * 7 + k, 533) * KINDS.length)]!, x, y || bedAt(x, z) + 0.08, z, hash(i * 7 + k, 534) * 6.28, (r < 24 ? 0.7 : 1) * (0.7 + hash(i * 7 + k, 535) * 0.95));
+  }
+  return out;
+}
+export const GROWTH: readonly Piece[] = grown();
+export const PIECES: readonly Piece[] = [...build(), ...GROWTH];

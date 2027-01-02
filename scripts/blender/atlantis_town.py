@@ -486,9 +486,9 @@ def block(b):
 
 def lamp(b):
     """A street lamp: a bronze stem, an open scallop, the light lying in it."""
-    b.lathe([(0.24, 0), (0.24, 0.1), (0.07, 0.2), (0.055, 1.15), (0.16, 1.28)], 5 if b.far else 8, "bronze", sharp=60)
-    b.lathe([(0.1, 1.24), (0.34, 1.42), (0.36, 1.48), (0.1, 1.34)], 6 if b.far else 12, "bronze", GILT, radius=None if b.far else (lambda a, y: 1 + 0.07 * math.cos(a * 6)), sharp=60)
-    b.ball(0.21, (0, 1.56, 0), "nacre", glow=255, segs=6 if b.far else 10, rows=4 if b.far else 7)
+    b.lathe([(0.24, 0), (0.24, 0.1), (0.07, 0.2), (0.055, 1.15), (0.16, 1.28)] if not b.far else [(0.2, 0), (0.06, 0.3), (0.08, 1.28)], 4 if b.far else 8, "bronze", sharp=60)
+    b.lathe([(0.1, 1.24), (0.34, 1.42), (0.36, 1.48), (0.1, 1.34)] if not b.far else [(0.08, 1.24), (0.35, 1.46)], 6 if b.far else 12, "bronze", GILT, radius=None if b.far else (lambda a, y: 1 + 0.07 * math.cos(a * 6)), sharp=60)
+    b.ball(0.21, (0, 1.56, 0), "nacre", glow=255, segs=5 if b.far else 10, rows=3 if b.far else 7)
 
 
 def crystal(b):
@@ -504,7 +504,7 @@ def crack(b):
     """A rent in the cavern's roof, seen from below: a collar of broken rock, the day in it. Ten metres across; it faces down."""
     n = 11 if b.far else 26
     a = np.linspace(0, TAU, n + 1)[:-1]
-    long = lambda t: 1 / math.hypot(math.cos(t), math.sin(t) * 1.6)
+    long = lambda t: 1 / math.hypot(math.cos(t), math.sin(t) * 3.4)
     hole = [(math.cos(t) * 4.2 * long(t) * (1 + 0.16 * math.sin(5 * t + 1) + 0.12 * math.sin(11 * t)), math.sin(t) * 4.2 * long(t) * (1 + 0.16 * math.sin(5 * t + 1) + 0.12 * math.sin(11 * t))) for t in a]
     with b.at(x=-math.pi / 2):
         # (-z of this frame looks down)
@@ -516,8 +516,12 @@ def crack(b):
         g = b.nrm[-1]
         if g[n + 1 + 2 * (n + 1)] @ np.array(b.m.to_3x3())[:, 2] > 0:
             b.nrm[-1], b.tris[-1] = -g, b.tris[-1][:, ::-1]
-        p = [(x * 1.05, y * 1.05, 1.0) for x, y in hole]
-        b.add([(0, 0, 1.0)] + p, [(0, 0, -1)] * (n + 1), [(x / 5, y / 5) for x, y, _ in [(0, 0, 0)] + p], [(0, k + 1, (k + 1) % n + 1) for k in range(n)], "nacre", glow=252)
+        # The day behind it, brightest along its middle and gone before the rock.
+        p = [(x * k, y * k, 1.2) for k in (1.05, 0.5, 0.12) for x, y in hole]
+        light = [(v, v, v) for v in (0.06, 0.62, 1.0) for _ in hole]
+        tri = [t for ring in (0, n) for k in range(n) for t in ((ring + k, ring + n + k, ring + (k + 1) % n), (ring + (k + 1) % n, ring + n + k, ring + n + (k + 1) % n))]
+        tri += [(2 * n, 2 * n + k + 1, 2 * n + k) for k in range(1, n - 1)]
+        b.add(p, [(0, 0, -1)] * (3 * n), [(x / 5, y / 5) for x, y, _ in p], tri, "nacre", light, glow=252)
 
 
 def models():

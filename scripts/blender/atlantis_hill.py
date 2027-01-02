@@ -22,6 +22,11 @@ def drift(a, r, y):
     return 0.35 * wave(a, 9, 1.0) + 0.3 * wave(a, 23, 2.0) + 0.18 * wave(a, 41, 0.4)
 
 
+def sunk(a, r):
+    """Where the rings are cut by the grand canal the drifts run out under its bed."""
+    return -2.0 * max(0.0, 1 - (abs(r * math.sin(a)) - 5.5) / 2.6) ** 2 if math.cos(a) < 0 else 0.0
+
+
 def land(b, inner, outer, top, a0, a1, segs, coping=True, out_wall=True):
     """A stretch of ring: quay walls, their copings, the paving, and sand drifted against both feet."""
     f = lambda r: a0(r)
@@ -35,10 +40,10 @@ def land(b, inner, outer, top, a0, a1, segs, coping=True, out_wall=True):
         b.swept([(outer, -2), (outer, top - 0.55), (outer + 0.12, top - 0.55), (outer + 0.12, top)], segs, f, g, "ashlar")
         b.swept([(outer + 0.12, top), (outer - 0.7, top)], segs, f, g, "carved")
         b.swept([(outer - 0.7, top), (inner + 0.7, top)], segs, f, g, "paving")
-        b.swept([(outer + 2.4, -0.75), (outer + 0.9, 0.25), (outer - 0.02, 0.95)], segs, f, g, "sand", drift=lambda a, r, y: drift(a, r, y) * (1.3 if r < outer + 1 else 0.3))
+        b.swept([(outer + 2.4, -0.75), (outer + 0.9, 0.25), (outer - 0.02, 0.95)], segs, f, g, "sand", drift=lambda a, r, y: drift(a, r, y) * (1.3 if r < outer + 1 else 0.3) + sunk(a, r))
     else:
         b.swept([(outer, top), (inner + 0.7, top)], segs, f, g, "paving")
-    b.swept([(inner + 0.02, 0.95), (inner - 0.9, 0.25), (inner - 2.2, -0.75)], segs, f, g, "sand", drift=lambda a, r, y: drift(a + 1, r, y) * (1.3 if r > inner - 1 else 0.3))
+    b.swept([(inner + 0.02, 0.95), (inner - 0.9, 0.25), (inner - 2.2, -0.75)], segs, f, g, "sand", drift=lambda a, r, y: drift(a + 1, r, y) * (1.3 if r > inner - 1 else 0.3) + sunk(a, r))
 
 
 def steps_down(b, angle, r, top, inwards):

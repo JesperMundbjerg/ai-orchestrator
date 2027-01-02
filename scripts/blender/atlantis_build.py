@@ -30,7 +30,11 @@ class Build:
         # far: the simple form, drawn beyond some 50 m: fewer sides, no small parts.
         self.far = far
         self.rng = np.random.default_rng(seed)
-        self.pos, self.nrm, self.uv, self.tint, self.layer, self.glow, self.tris = [], [], [], [], [], [], []
+        self.pos, self.nrm, self.uv, self.tint, self.layer, self.glow, self.swing, self.tris = [], [], [], [], [], [], [], []
+        # Faces whose way round is known to be right, whatever their normals say.
+        self.sure = []
+        # How far the current moves a point (0 to 1), by its place in the piece; None: nothing moves.
+        self.sway = None
         self.count = 0
         self.m = Matrix.Identity(4)
         self.windows = 0
@@ -41,18 +45,20 @@ class Build:
         """`with b.at(...)`: everything inside stands in this frame."""
         return _Frame(self, place(*args, **kw))
 
-    def add(self, pos, nrm, uv, tris, layer, tint=WHITE, glow=0.0):
+    def add(self, pos, nrm, uv, tris, layer, tint=WHITE, glow=0.0, sure=False):
         """glow: 0 none; otherwise a window's own number (1 to 250): which are lit is the instance's affair. 255: always lit."""
         m = np.array(self.m)
         pos = np.asarray(pos, dtype=float) @ m[:3, :3].T + m[:3, 3]
         nrm = unit(np.asarray(nrm, dtype=float) @ np.linalg.inv(m[:3, :3]))
         tris = np.asarray(tris, dtype=np.int64).reshape(-1, 3)
+        self.sure.append(sure)
         if np.linalg.det(m[:3, :3]) < 0:
             tris = tris[:, ::-1]
         n = len(pos)
         uv = np.asarray(uv, dtype=float).reshape(n, 2)
         self.pos.append(pos)
         self.nrm.append(nrm)
+        self.swing.append(np.zeros(n) if self.sway is None else self.sway(pos))
         # Whole repeats off, so sixteen bits hold it finely.
         self.uv.append(uv - np.floor(uv.min(0) + 1e-6))
         self.tint.append(np.broadcast_to(np.asarray(tint, dtype=float), (n, 3)))
@@ -301,12 +307,13 @@ class Build:
     def solid(self, verts, tris, layer, tint=WHITE, normals=None, glow=0.0):
         """Any triangles; textured from the side each faces most."""
         v, t = np.asarray(verts, dtype=float), np.asarray(tris, dtype=int)
-        if normals is None:
-            g = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
-            normals = np.zeros_like(v)
-            for k in range(3):
-                np.add.at(normals, t[:, k], g)
-            normals = unit(normals)
+        g = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
+        own = np.zeros_like(v)
+        for k in range(3):
+            np.add.at(own, t[:, k], g)
+        own = unit(own)
+        # (given ones, unless they look away from their own faces, as in a fold too fine for the triangles)
+        normals = own if normals is None else np.where((np.einsum("ij,ij->i", normals, own) < 0.35)[:, None], own, normals)
         # Each vertex by its own side; those on a border are given twice.
         g = np.abs(np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]]))
         side = np.argmax(g, axis=1)
@@ -315,7 +322,7 @@ class Build:
             if not len(mine):
                 continue
             used, back = np.unique(mine, return_inverse=True)
-            self.add(v[used], normals[used], v[used][:, [i, j]] / ACROSS[layer], back.reshape(-1, 3), layer, tint, glow)
+            self.add(v[used], normals[used], v[used][:, [i, j]] / ACROSS[layer], back.reshape(-1, 3), layer, tint, glow, sure=True)
 
     def rubble(self, at, size, layer="core", tint=WHITE, seed=0, rough=0.16, sharp=True):
         """A broken block: a box of cut corners, each its own."""
@@ -344,19 +351,19 @@ class Build:
     def finish(self, ground=None, rays=40, reach=2.6, ambient=True):
         """One mesh, its equal vertices joined, with how open each lies (0 to 1)."""
         pos, nrm, uv = (np.concatenate(k) for k in (self.pos, self.nrm, self.uv))
-        tint, layer, glow, tris = np.concatenate(self.tint), np.concatenate(self.layer), np.concatenate(self.glow), np.concatenate(self.tris)
+        tint, layer, glow, swing, tris = (np.concatenate(k) for k in (self.tint, self.layer, self.glow, self.swing, self.tris))
         # The texture repeats: bring every island near nothing so sixteen bits hold it.
         key = np.round(np.column_stack([pos * 2000, nrm * 60, uv * 2000, tint * 200, layer, glow])).astype(np.int64)
         _, first, back = np.unique(key, axis=0, return_index=True, return_inverse=True)
         back = back.reshape(-1)
-        pos, nrm, uv, tint, layer, glow, tris = pos[first], nrm[first], uv[first], tint[first], layer[first], glow[first], back[tris]
+        pos, nrm, uv, tint, layer, glow, swing, tris = pos[first], nrm[first], uv[first], tint[first], layer[first], glow[first], swing[first], back[tris]
         g = np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]])
-        wrong = np.einsum("ij,ij->i", g, nrm[tris].sum(1)) < 0
+        wrong = (np.einsum("ij,ij->i", g, nrm[tris].sum(1)) < 0) & ~np.repeat(self.sure, [len(t) for t in self.tris])
         self.wrong = int(wrong.sum())
         tris[wrong] = tris[wrong][:, ::-1]
         tris = tris[(tris[:, 0] != tris[:, 1]) & (tris[:, 1] != tris[:, 2]) & (tris[:, 0] != tris[:, 2])]
         open_ = occlusion(pos, nrm, tris, ground, rays, reach) if ambient else np.ones(len(pos))
-        return {"pos": pos, "nrm": nrm, "uv": uv, "tint": tint, "open": open_, "layer": layer, "glow": glow, "index": tris}
+        return {"pos": pos, "nrm": nrm, "uv": uv, "tint": tint, "open": open_, "layer": layer, "glow": glow, "sway": swing, "index": tris}
 
 
 class _Frame:

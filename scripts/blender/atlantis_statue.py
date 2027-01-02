@@ -42,187 +42,257 @@ def step(t, a, b):
     return t * t * (3 - 2 * t)
 
 
+def along(p, points, radii, n, k=0.1, wave=0.0, phase=0.0):
+    """A strand along a curve: its thickness from first to last, its points swaying sideways by `wave`."""
+    c = curve(points, n)
+    r = np.interp(np.linspace(0, 1, len(c)), np.linspace(0, 1, len(radii)), radii)
+    c[:, 0] += wave * np.sin(np.arange(len(c)) * 1.2 + phase)
+    d = None
+    for j in range(len(c) - 1):
+        e = capsule(p, c[j], c[j + 1], r[j], r[j + 1])
+        d = e if d is None else smin(d, e, k)
+    return d
+
+
 def body(p, queen=False):
-    """Robe, belt, chest, mantle and arms: everything below the neck. Metres, the feet at y 0."""
+    """Robe, belt, chest, mantle and arms: everything below the neck. Metres, the feet at y 0. The queen: narrow shoulders, a high girdle under the breast, a waist and hips under thin cloth."""
     x, y, z = p[..., 0], p[..., 1], p[..., 2]
     a = np.arctan2(x, -z)
-    # The robe: an oval that narrows to the belt at 7.1 and swells to the chest.
-    ys = [0, 0.4, 3.0, 5.5, 7.0, 7.6, 9.0, 10.2, 11.0, 11.5]
-    wx = np.interp(y, ys, [2.05, 1.98, 1.66, 1.5, 1.3, 1.34, 1.72, 1.95, 1.7, 0.9])
-    wz = np.interp(y, ys, [1.75, 1.66, 1.36, 1.22, 0.98, 1.0, 1.2, 1.24, 1.0, 0.6])
+    ax = np.abs(x)
+    if queen:
+        ys = [0, 0.4, 3.0, 5.2, 6.3, 7.3, 8.1, 8.8, 9.6, 10.2, 10.7, 11.0]
+        wx = np.interp(y, ys, [1.95, 1.88, 1.56, 1.5, 1.46, 1.16, 0.96, 1.02, 1.16, 1.2, 0.85, 0.3])
+        wz = np.interp(y, ys, [1.7, 1.6, 1.26, 1.16, 1.08, 0.88, 0.76, 0.8, 0.86, 0.8, 0.58, 0.25])
+        waist, tied = 8.62, 0.15
+    else:
+        ys = [0, 0.4, 3.0, 5.5, 7.0, 7.6, 9.0, 10.2, 10.9, 11.5]
+        wx = np.interp(y, ys, [2.05, 1.98, 1.66, 1.5, 1.34, 1.38, 1.66, 1.8, 1.5, 0.8])
+        wz = np.interp(y, ys, [1.75, 1.66, 1.36, 1.22, 1.0, 1.02, 1.16, 1.16, 0.95, 0.55])
+        waist, tied = 7.15, 0.26
     r = np.hypot(x / wx, z / wz)
-    d = (r - 1) * np.minimum(wx, wz)
+    shape = (r - 1) * np.minimum(wx, wz)
+    d = shape
     # Pleats: deep at the hem, closing at the belt; gathered over the left knee, which comes forward.
-    below = step(y, 7.0, 5.6)
     pleat = np.abs(np.sin(a * 13 + 0.5 * np.sin(y * 0.55) + 0.25 * np.sin(a * 3)))
-    d += (0.5 - pleat) * 0.2 * below * (0.45 + 0.55 * step(y, 6.5, 1.0))
-    knee = egg(p, (-0.62, 4.4, -0.78), (0.62, 2.3, 0.72))
+    d = d + (0.5 - pleat) * 0.2 * step(y, waist - 0.2, waist - 2.0) * (0.35 + 0.65 * step(y, 6.5, 1.0))
+    knee = egg(p, (-0.62, 4.4, -0.78 if not queen else -0.66), (0.62, 2.3, 0.72))
     d = smin(d, knee + (0.5 - pleat) * 0.06, 0.7)
     d = np.maximum(d, -y)
     # Toes under the hem.
     for s in (-1, 1):
         for k in range(4):
             d = smin(d, capsule(p, (s * 0.62 + (k - 1.5) * 0.19, 0.16, -1.5), (s * 0.66 + (k - 1.5) * 0.22, 0.13, -2.08 + 0.07 * abs(k - 1)), 0.16, 0.11), 0.06)
+    if queen:
+        # The breast, the cloth gathered over it from the shoulder pins to the girdle.
+        bust = egg(np.stack([ax, y, z], -1), (0.47, 9.42, -0.72), (0.47, 0.5, 0.48))
+        d = smin(d, bust, 0.28)
+        gather = np.abs(np.sin((ax - 0.47) * (7.5 + 3.5 * step(y, 9.4, 10.6)) + 0.3 * np.sin(y * 2)))
+        d = d + (0.5 - gather) * 0.07 * step(y, 8.7, 9.0) * step(z, 0.2, -0.3) * step(y, 10.8, 10.2)
+    else:
+        # The cloth over the breast, drawn from the left shoulder to the belt in long folds; the right breast bare and calm.
+        fold = np.abs(np.sin((-x * 0.75 + y) * 2.9 + 0.3 * np.sin(x * 2)))
+        cloth = shape - 0.1 + (0.5 - fold) * 0.16
+        cloth = smax(cloth, (y - 9.15 + x * 1.25) * 0.62, 0.12)
+        cloth = smax(cloth, waist - 0.1 - y, 0.1)
+        d = smin(d, egg(np.stack([ax, y, z], -1), (0.72, 9.75, -0.78), (0.8, 0.58, 0.42)), 0.35)
+        d = smin(d, cloth, 0.05)
     # The belt, its clasp a shell, two ends hanging.
-    belt = np.maximum((r - 1) * np.minimum(wx, wz) - 0.13, np.abs(y - 7.15) - 0.26)
-    belt += 0.035 * np.cos(a * 34) * (np.abs(y - 7.15) < 0.17)
+    belt = np.maximum(shape - 0.13, np.abs(y - waist) - tied)
+    belt = belt + 0.03 * np.cos(a * 34) * (np.abs(y - waist) < tied * 0.65)
     d = smin(d, belt, 0.05)
-    clasp = egg(p, (0, 7.15, -1.12), (0.42, 0.42, 0.2)) + 0.03 * np.cos(np.arctan2(x, y - 6.8) * 14)
-    d = np.minimum(d, clasp)
-    for s in (-0.22, 0.24):
-        d = smin(d, capsule(p, (s, 6.9, -1.12), (s * 1.7, 4.4 + s, -1.42), 0.13, 0.19) + 0.02 * np.cos(y * 9), 0.05)
-    # Chest under the robe's folds, drawn across from the right shoulder.
-    fold = np.abs(np.sin((x * 0.62 + y * 1.0) * 3.4 + 0.4 * np.sin(x * 2)))
-    d += (0.5 - fold) * 0.2 * step(y, 7.5, 8.2) * step(z, 0.3, -0.5)
+    front = -np.interp(waist, ys, [1.0] * len(ys)) * (0.9 if queen else 1.12)
+    size = 0.25 if queen else 0.42
+    d = np.minimum(d, egg(p, (0, waist, front), (size, size, 0.2)) + 0.03 * np.cos(np.arctan2(x, y - waist + 0.35) * 14))
+    for s in (-0.2, 0.22):
+        d = smin(d, capsule(p, (s * 0.6, waist - 0.2, front + 0.02), (s * 1.7, waist - 2.8 + s, front - (0.28 if not queen else 0.5)), 0.1, 0.16) + 0.02 * np.cos(y * 9), 0.05)
     # Shoulders.
+    wide = 1.3 if queen else 1.72
     for s in (-1, 1):
-        d = smin(d, egg(p, (s * 1.72, 10.45, 0.05), (0.78, 0.7, 0.74)), 0.45)
+        d = smin(d, egg(p, (s * wide, 10.35, 0.05), (0.5, 0.46, 0.5) if queen else (0.66, 0.6, 0.64)), 0.4)
     # The mantle of scales: over the shoulders and down the back, its hem free.
-    back = step(z, -0.5, 0.35)
-    reach = np.where(z > 0, 1.0, step(y, 8.9, 9.8))
     mx, mz = wx + 0.2 + 0.22 * step(y, 9, 2), wz + 0.24 + 0.3 * step(y, 9, 2)
     m = (np.hypot(x / mx, z / mz) - 1) * np.minimum(mx, mz)
-    m = smin(m, egg(p, (-1.74, 10.5, 0.08), (0.92, 0.82, 0.9)), 0.3)
-    m = smin(m, egg(p, (1.74, 10.5, 0.08), (0.92, 0.82, 0.9)), 0.3)
+    if not queen:
+        for s in (-1, 1):
+            m = smin(m, egg(p, (s * 1.72, 10.42, 0.1), (0.82, 0.74, 0.82)), 0.3)
     row = y / 0.5
     c = a * 6.0 + 0.5 * (np.floor(row) % 2)
     fy, fx = row - np.floor(row), c - np.floor(c) - 0.5
     lip = np.clip((fy - 0.55 + 1.9 * fx * fx), 0, 1)
-    m += 0.13 * lip - 0.05
+    m = m + 0.13 * lip - 0.05
     m = smax(m, 0.9 - y + 0.12 * np.sin(a * 9), 0.1)
-    m = smax(m, -(z + 0.32 + (10.2 - y) * 0.03) - (2.4 * step(y, 9.9, 10.8) if queen else 2.4 * step(y + 0.9 * np.abs(x) / 1.9, 9.7, 11.0)), 0.12)
-    m = smax(m, y - 11.15, 0.2)
+    m = smax(m, -(z + (0.1 if queen else 0.3) + (10.2 - y) * 0.03) - (0.0 if queen else 0.9 * step(y, 10.0, 10.9)), 0.12)
+    m = smax(m, y - (10.5 if queen else 10.95), 0.2)
     d = smin(d, m, 0.06)
-    # A collar of beads.
-    ring = np.hypot(np.hypot(x / 1.12, (z + 0.06) / 0.92) - 1, (y - 10.98 - 0.34 * step(z, -0.9, 0.7)) / 1.0) - 0.15
-    d = smin(d, ring + 0.035 * np.cos(a * 30), 0.05)
+    if not queen:
+        # A collar of beads.
+        ring = np.hypot(np.hypot(x / 1.02, (z + 0.02) / 0.86) - 1, (y - 10.95 - 0.34 * step(z, -0.9, 0.7)) / 1.0) - 0.13
+        d = smin(d, ring + 0.035 * np.cos(a * 30), 0.05)
+    else:
+        for s in (-1, 1):
+            d = np.minimum(d, egg(p, (s * 1.02, 10.72, -0.5), (0.17, 0.17, 0.13)))  # the robe's pins
     # The right arm reaches out to the trident; the left lies over the breast with the lamp.
-    for path, radii in (
-        (((1.95, 10.3, -0.1), (2.55, 8.4, -0.35), (2.62, 7.9, -1.0), (2.5, 8.35, -1.78)), (0.6, 0.47, 0.42, 0.3)),
-        (((-1.95, 10.3, -0.1), (-2.5, 8.5, -0.35), (-2.15, 8.0, -1.0), (-0.75, 8.75, -1.62)), (0.6, 0.47, 0.42, 0.28)),
-    ):
+    arms = (
+        (((1.38, 10.3, -0.02), (2.0, 8.75, -0.3), (2.35, 8.1, -1.0), (2.48, 8.4, -1.78)), (0.4, 0.33, 0.29, 0.19)),
+        (((-1.38, 10.3, -0.02), (-1.95, 8.6, -0.3), (-1.7, 8.15, -1.0), (-0.75, 8.75, -1.62)), (0.4, 0.33, 0.29, 0.18)),
+    ) if queen else (
+        (((1.86, 10.2, -0.05), (2.5, 8.5, -0.35), (2.6, 7.95, -1.0), (2.5, 8.35, -1.78)), (0.54, 0.43, 0.4, 0.26)),
+        (((-1.86, 10.2, -0.05), (-2.45, 8.55, -0.35), (-2.1, 8.05, -1.0), (-0.75, 8.75, -1.62)), (0.54, 0.43, 0.4, 0.25)),
+    )
+    for path, radii in arms:
         arm = None
         for k in range(3):
             q = capsule(p, path[k], path[k + 1], radii[k], radii[k + 1])
             arm = q if arm is None else smin(arm, q, 0.25)
-        # Sleeve folds over the upper arm, a bracelet at the wrist.
-        arm += 0.045 * np.sin(y * 7 + x * 3) * step(y, 8.0, 8.8)
-        d = smin(d, arm, 0.22)
-        w0, w1 = np.array(path[2]), np.array(path[3])
-        w = w0 + (w1 - w0) * 0.72
-        n = (w1 - w0) / np.linalg.norm(w1 - w0)
-        t = (p - w) @ n
-        rr = np.linalg.norm(p - w - t[..., None] * n, axis=-1)
-        d = np.minimum(d, np.hypot(rr - 0.36, t * 0.8) - 0.1)
+        d = smin(d, arm, 0.2)
+        # A bracelet at the wrist, a band round the upper arm.
+        for i, t0, off in ((2, 0.7, 0.05), (0, 0.55, 0.03)):
+            w0, w1 = np.array(path[i]), np.array(path[i + 1])
+            w = w0 + (w1 - w0) * t0
+            n = (w1 - w0) / np.linalg.norm(w1 - w0)
+            t = (p - w) @ n
+            rr = np.linalg.norm(p - w - t[..., None] * n, axis=-1)
+            d = np.minimum(d, np.hypot(rr - (radii[i] + (radii[i + 1] - radii[i]) * t0) - off, t * 0.7) - 0.085)
     # The right hand closed round the staff (x 2.5, z -2.05).
-    d = smin(d, egg(p, (2.46, 8.5, -1.86), (0.3, 0.42, 0.28)), 0.15)
+    slim = 0.8 if queen else 1.0
+    d = smin(d, egg(p, (2.46, 8.5, -1.86), (0.3 * slim, 0.42, 0.28 * slim)), 0.15)
     for k in range(4):
         y0 = 8.8 - k * 0.2
-        f = capsule(p, (2.72, y0, -1.9), (2.72, y0 - 0.02, -2.24), 0.115, 0.11)
-        f = smin(f, capsule(p, (2.72, y0 - 0.02, -2.24), (2.36, y0 - 0.03, -2.3), 0.11, 0.095), 0.05)
+        f = capsule(p, (2.72, y0, -1.9), (2.72, y0 - 0.02, -2.24), 0.115 * slim, 0.11 * slim)
+        f = smin(f, capsule(p, (2.72, y0 - 0.02, -2.24), (2.36, y0 - 0.03, -2.3), 0.11 * slim, 0.095 * slim), 0.05)
         d = smin(d, f, 0.03)
-    d = smin(d, capsule(p, (2.28, 8.75, -1.8), (2.34, 9.02, -2.18), 0.12, 0.095), 0.05)
+    d = smin(d, capsule(p, (2.28, 8.75, -1.8), (2.34, 9.02, -2.18), 0.12 * slim, 0.095 * slim), 0.05)
     # The left hand open under the lamp.
     d = smin(d, egg(p, (-0.5, 8.82, -1.72), (0.38, 0.17, 0.3)), 0.12)
     for k in range(4):
-        d = smin(d, capsule(p, (-0.42 + k * 0.03, 8.84, -1.56 - k * 0.15), (0.22, 8.98 + 0.03 * k, -1.58 - k * 0.14), 0.095, 0.075), 0.03)
-    d = smin(d, capsule(p, (-0.7, 8.9, -1.95), (-0.35, 9.2, -2.05), 0.1, 0.08), 0.04)
+        d = smin(d, capsule(p, (-0.42 + k * 0.03, 8.84, -1.56 - k * 0.15), (0.22, 8.98 + 0.03 * k, -1.58 - k * 0.14), 0.095 * slim, 0.075 * slim), 0.03)
+    d = smin(d, capsule(p, (-0.7, 8.9, -1.95), (-0.35, 9.2, -2.05), 0.1 * slim, 0.08 * slim), 0.04)
+    return d
+
+
+def face(p, queen):
+    """The face, the same on both sides: a straight nose out of even brows, wide lowered lids, a still mouth. Chin at y 11.95, brow at 13.3, front at z -1."""
+    ax, y, z = np.abs(p[..., 0]), p[..., 1], p[..., 2]
+    q = np.stack([ax, y, z], -1)
+    d = egg(q, (0, 13.12, 0.02), (0.8, 1.12, 0.98))
+    d = smin(d, egg(q, (0, 12.5, -0.36), (0.5, 0.54, 0.6) if queen else (0.6, 0.6, 0.62)), 0.4)  # jaw
+    d = smin(d, egg(q, (0, 12.06, -0.74), (0.19, 0.15, 0.17) if queen else (0.27, 0.19, 0.2)), 0.26)  # chin
+    d = smin(d, egg(q, (0, 12.42, -0.66), (0.36, 0.34, 0.33)), 0.25)  # the round of the mouth
+    d = smin(d, egg(q, (0.43, 12.8, -0.58), (0.27, 0.22, 0.27) if queen else (0.3, 0.17, 0.27)), 0.25)  # cheeks
+    # The hollows of the eyes, and even brows over them running into the nose.
+    d = smax(d, -egg(q, (0.335, 13.06, -1.08), (0.27, 0.17, 0.24)), 0.16)
+    arch = [(0.075, 13.2, -0.985), (0.19, 13.31, -0.965), (0.4, 13.36, -0.875), (0.62, 13.25, -0.65)] if queen else [(0.07, 13.19, -1.015), (0.2, 13.275, -1.0), (0.42, 13.3, -0.92), (0.66, 13.17, -0.65)]
+    d = smin(d, along(q, arch, (0.03, 0.036, 0.02) if queen else (0.05, 0.065, 0.045), 12, 0.02), 0.11)
+    # The eye: a ball, the upper lid drawn halfway over it, the lower lid meeting it in an almond.
+    c, r = (0.335, 13.03, -0.7), 0.235
+    u = np.clip((ax - 0.335) / 0.225, -1, 1)
+    line = 13.035 - 0.055 * (1 - u * u) + 0.012 * u
+    ball = np.linalg.norm(q - c, axis=-1) - r
+    upper = np.maximum(ball - 0.034, (line - y) * 0.9)
+    lower = np.maximum(ball - 0.022, (y - line + 0.062 * (1 - u * u)) * 0.9)
+    d = smin(d, smin(upper, lower, 0.01), 0.05)
+    d = np.minimum(d, ball)
+    # A fold over the lid.
+    d = smax(d, -(np.hypot(ball - 0.045, (y - line - 0.125 + 0.05 * u * u)) - 0.014), 0.03)
+    # The nose.
+    n = capsule(q, (0, 13.18, -0.99), (0, 12.72, -1.235), 0.07 if queen else 0.085, 0.085 if queen else 0.105)
+    n = smin(n, egg(q, (0, 12.675, -1.225), (0.1, 0.09, 0.11) if queen else (0.12, 0.1, 0.12)), 0.06)
+    n = smin(n, egg(q, (0.095 if queen else 0.115, 12.655, -1.11), (0.07, 0.065, 0.1)), 0.05)
+    d = smin(d, n, 0.1)
+    # The mouth, its corners a little up.
+    full = 1.65 if queen else 1.1
+    d = smin(d, capsule(q, (0.03, 12.4, -1.008), (0.235, 12.372, -0.925), 0.04 * full, 0.014), 0.05)
+    d = smin(d, capsule(q, (0, 12.296, -0.998), (0.18, 12.32, -0.94), 0.05 * full, 0.02), 0.05)
+    d = smax(d, -egg(q, (0, 12.2, -1.05), (0.17, 0.045, 0.1)), 0.06)  # the hollow under the lip
+    d = smax(d, -capsule(q, (0, 12.35, -1.1), (0.24, 12.368, -0.965), 0.03 if queen else 0.02, 0.014), 0.025)
     return d
 
 
 def head(p, queen=False):
-    """Head, beard, braids and crest, the chin at about y 11.9. Metres, in the same frame. The queen: no beard, a finer jaw, loose waves of hair."""
+    """Head, hair, beard and crest, in the same frame. The queen: parted hair in waves over the temples and down her back, a diadem with a pearl. The king: a long beard, a crown band."""
+    if queen:
+        p = p + np.array((0, 0.28, 0))  # (her neck is the shorter for it)
     x, y, z = p[..., 0], p[..., 1], p[..., 2]
     ax = np.abs(x)
-    d = capsule(p, (0, 10.9, 0.05), (0, 12.2, -0.05), 0.62, 0.52)
-    face = egg(p, (0, 13.0, -0.18), (0.9, 1.25, 0.98))
-    face = smin(face, egg(p, (0, 12.3, -0.4), (0.5, 0.5, 0.62)) if queen else egg(p, (0, 12.35, -0.38), (0.62, 0.62, 0.66)), 0.35)  # jaw
-    face = smax(face, -(z + 1.1 + 0.12 * (y - 12.9) ** 2), 0.3)  # a flatter front
     q = np.stack([ax, y, z], -1)
-    face = smin(face, egg(q, (0.46, 12.72, -0.82), (0.3, 0.26, 0.26)), 0.22)  # cheekbones
-    # Brows: one long ridge, arched, over deep-set eyes.
-    for k in range(5):
-        t0, t1 = k / 5, (k + 1) / 5
-        b0 = (0.1 + 0.62 * t0, 13.2 + 0.16 * math.sin(t0 * 2.6), -1.1 + 0.34 * t0 ** 2)
-        b1 = (0.1 + 0.62 * t1, 13.2 + 0.16 * math.sin(t1 * 2.6), -1.1 + 0.34 * t1 ** 2)
-        face = smin(face, capsule(q, b0, b1, 0.065 if queen else 0.1, 0.05 if queen else 0.09), 0.09)
-    face = smax(face, -egg(q, (0.39, 13.0, -1.14), (0.3, 0.2, 0.27)), 0.1)
-    ball = egg(q, (0.39, 12.98, -0.92), (0.235, 0.17, 0.17))
-    lid = np.maximum(egg(q, (0.39, 12.98, -0.92), (0.285, 0.225, 0.225)), -(y - 12.99 - 0.05 * np.cos((ax - 0.39) * 6)))
-    under = np.maximum(egg(q, (0.39, 12.98, -0.92), (0.27, 0.215, 0.21)), (y - 12.885 + 0.03 * np.cos((ax - 0.39) * 6)))
-    face = np.minimum(face, np.minimum(ball, np.minimum(lid, under)))
-    # The nose, straight from the brow; its wings.
-    nose = capsule(p, (0, 13.2, -1.1), (0, 12.62, -1.36), 0.1, 0.145)
-    nose = smin(nose, egg(q, (0.13, 12.57, -1.2), (0.11, 0.1, 0.14)), 0.06)
-    face = smin(face, nose, 0.09)
-    # The mouth: two lips, still.
-    full = 0.025 if queen else 0.0
-    face = smin(face, capsule(q, (0, 12.335, -1.16), (0.26, 12.31, -1.03), 0.065 + full, 0.03), 0.05)
-    face = smin(face, capsule(q, (0, 12.22, -1.14), (0.2, 12.235, -1.05), 0.075 + full, 0.035), 0.05)
-    face = smax(face, -capsule(q, (0, 12.28, -1.24), (0.27, 12.285, -1.08), 0.022, 0.012), 0.03)
-    d = smin(d, face, 0.25)
-    # The moustache and the beard: waves of water running down to the breast.
-    for s in () if queen else (-1, 1):
-        for k in range(4):
-            t0, t1 = k / 4, (k + 1) / 4
-            f = lambda t: (s * (0.07 + 0.52 * t), 12.46 - 0.3 * t ** 1.4, -1.22 + 0.3 * t * t)
-            d = smin(d, capsule(p, f(t0), f(t1), 0.1 * (1 - 0.5 * t0), 0.1 * (1 - 0.5 * t1)), 0.05)
-    lock = None
-    for k in range(0 if queen else 7):
-        u = (k - 3) / 3
-        pts = [(u * 0.62, 12.12 + 0.28 * abs(u), -0.94 + 0.34 * u * u), (u * 0.74, 11.5, -1.2 + 0.3 * u * u), (u * 0.6, 10.8, -1.38 + 0.2 * u * u), (u * 0.34 + 0.07 * math.sin(k * 2.1), 10.0 + 0.5 * abs(u), -1.4)]
-        c = curve(pts, 9)
-        for j in range(9):
-            off0, off1 = 0.06 * math.sin(j * 1.25 + k), 0.06 * math.sin((j + 1) * 1.25 + k)
-            e = capsule(p, c[j] + (off0, 0, 0), c[j + 1] + (off1, 0, 0), 0.2 * (1 - 0.07 * j), 0.2 * (1 - 0.07 * (j + 1)))
-            lock = e if lock is None else smin(lock, e, 0.045)
+    neck = capsule(p, (0, 10.5, 0.12), (0, 12.3, 0.0), 0.44, 0.38) if queen else capsule(p, (0, 10.7, 0.1), (0, 12.3, 0.0), 0.64, 0.54)
+    d = smin(neck, face(p, queen), 0.16)
     if queen:
-        # Earrings of pearl, and a necklace lying on the breast.
-        for s in (-1, 1):
-            d = np.minimum(d, egg(p, (s * 0.9, 12.3, -0.42), (0.13, 0.17, 0.13)))
+        d = smin(d, egg(p, (0, 10.35, 0.0), (1.1, 0.55, 0.66)), 0.3)  # the collar bones' slope
+        # Hair: parted in the middle, combed back in waves over the ears.
+        run = np.arctan2(z - 0.15, ax + 0.15)
+        wave = np.cos((y * 7.5 - 2.4 * ax + 0.5 * np.sin(run * 5)) * 2.1)
+        hair = egg(q, (0, 13.16, 0.12), (1.04, 1.24, 1.16)) + 0.04 * wave
+        line = 13.68 - 0.45 * ax ** 1.5 - 1.3 * step(ax, 0.6, 0.84)
+        hair = smax(hair, (line - y) * 0.75 - 1.1 * step(z, -0.5, 0.0), 0.07)
+        hair = smax(hair, 12.25 - y, 0.25)
+        hair = smax(hair, -(np.hypot(ax, (y - 14.3) * 0.1) - 0.035), 0.07)
+        d = smin(d, hair, 0.025)
+        # Down the back, and one long wave before each shoulder's edge.
+        fall = egg(p, (0, 11.4, 0.72), (0.98, 1.9, 0.48)) + 0.05 * np.cos(x * 15 + 1.3 * np.sin(y * 2.4))
+        d = smin(d, fall, 0.2)
+        d = smin(d, along(q, [(0.78, 12.75, 0.1), (0.86, 12.0, 0.22), (0.98, 11.3, 0.16), (1.02, 10.75, -0.1)], (0.26, 0.31, 0.27, 0.12), 9, 0.1, 0.05) + 0.03 * np.cos(ax * 30 + 2 * np.sin(y * 4)), 0.1)
+        # Pearls: at the ears, and a string on the breast.
+        d = np.minimum(d, egg(q, (0.74, 12.36, -0.34), (0.1, 0.13, 0.1)))
         for k in range(15):
             t = (k - 7) / 7
-            d = np.minimum(d, egg(p, (t * 0.8, 10.62 - 0.5 * (1 - t * t), -1.16 - 0.12 * (1 - t * t)), (0.13, 0.13, 0.13)))
+            d = np.minimum(d, egg(p, (t * 0.72, 10.98 - 0.62 * (1 - t * t), -0.3 - 0.52 * (1 - t * t) ** 0.7), (0.085, 0.085, 0.085)))
     else:
-        d = smin(d, lock, 0.08)
-    # Long braids before the shoulders, hair at the back.
-    for s in (-1, 1):
-        c = curve([(s * 0.86, 13.0, -0.28), (s * 1.02, 12.1, -0.42), (s * 1.06, 11.3, -0.86), (s * 0.98, 10.3, -1.3), (s * 0.94, 9.5, -1.34)], 15)
-        if queen:
-            for o in (0.24, -0.2):
-                e = curve([(s * 0.9, 13.0, 0.0), (s * (1.12 + o), 12.1, -0.2), (s * (1.3 + o * 1.3), 11.2, -0.72), (s * (1.05 + o * 1.4), 10.3, -1.2), (s * (1.0 + o), 9.45, -1.2)], 14)
-                for j in range(14):
-                    w = np.array((0.09 * math.sin(j * 1.1 + o * 9), 0, 0)), np.array((0.09 * math.sin((j + 1) * 1.1 + o * 9), 0, 0))
-                    d = smin(d, capsule(p, e[j] + w[0], e[j + 1] + w[1], 0.2, 0.19), 0.13)
-        for j in range(15):
-            swell = 0.17 + 0.045 * math.sin(j * 2.1)
-            d = smin(d, capsule(p, c[j], c[j + 1], swell, 0.17 + 0.045 * math.sin((j + 1) * 2.1)), 0.05)
-    a = np.arctan2(x, z)
-    hair = egg(p, (0, 12.75, 0.38), (1.02, 1.5, 0.92)) + 0.05 * np.cos(a * 15 + 0.8 * np.sin(y * 3))
-    hair = smin(hair, egg(p, (0, 11.4, 0.66), (0.95, 1.2, 0.6)) + 0.05 * np.cos(a * 15 + 0.8 * np.sin(y * 3)), 0.3)
-    d = smin(d, smax(hair, -(z + 0.12), 0.1), 0.06)
-    # The helm: a band over the brow and a great scallop standing on it like a halo.
-    helm = np.maximum(egg(p, (0, 13.25, -0.08), (1.06, 1.2, 1.12)), 13.5 - 0.1 * np.cos(x * 2.4) - y)
-    band = np.maximum(egg(p, (0, 13.25, -0.08), (1.14, 1.3, 1.2)), np.abs(y - 13.6 + 0.1 * np.cos(x * 2.4)) - 0.13) + 0.02 * np.cos(np.arctan2(x, -z) * 26)
-    d = np.minimum(d, np.minimum(helm, band))
-    u, v = x, y - 13.35
-    r, t = np.hypot(u, v), np.arctan2(u, v)
-    rib = np.abs(np.cos(t * 5.2))
-    edge = 2.25 * (1 + 0.05 * rib) * (1 - 0.1 * (t / 1.7) ** 2)
-    bend = z - 0.25 - 0.14 * r + 0.085 * (rib - 0.5) * np.clip(r, 0, 1.4)
+        # Hair: thick, to the shoulders on both sides of the face.
+        comb = np.cos(np.arctan2(x, z - 0.1) * 17 + 1.1 * np.sin(y * 3.1))
+        hair = egg(q, (0, 13.16, 0.14), (1.0, 1.2, 1.12)) + 0.045 * comb
+        hair = smax(hair, (13.72 - 0.4 * ax ** 1.5 - 1.3 * step(ax, 0.62, 0.86) - y) * 0.75 - 0.9 * step(z, -0.4, 0.15), 0.06)
+        d = smin(d, smax(hair, 12.0 - y, 0.2), 0.03)
+        d = smin(d, egg(p, (0, 11.7, 0.62), (1.0, 1.35, 0.56)) + 0.045 * comb, 0.2)
+        d = smin(d, along(q, [(0.84, 13.0, 0.02), (0.98, 12.3, 0.02), (1.1, 11.6, -0.1), (1.06, 11.05, -0.36)], (0.26, 0.33, 0.32, 0.15), 10, 0.1, 0.05) + 0.03 * np.cos(ax * 24 + z * 10 + 1.6 * np.sin(y * 3.6)), 0.1)
+        # The beard: one body, combed in long waves, parted at its end in three curls; the moustache over it.
+        w = np.interp(y, [9.9, 10.3, 11.0, 11.7, 12.3, 12.9], [0.16, 0.34, 0.56, 0.68, 0.72, 0.74])
+        mid = np.interp(y, [9.9, 10.8, 11.7, 12.2, 12.9], [-1.12, -1.0, -0.74, -0.56, -0.3])
+        deep = np.interp(y, [9.9, 10.6, 11.6, 12.3, 12.9], [0.14, 0.26, 0.42, 0.44, 0.34])
+        beard = (np.hypot(x / w, (z - mid) / deep) - 1) * np.minimum(w, deep) * 0.9
+        beard = beard + 0.045 * np.cos(ax * (21 - 5 * step(y, 11.5, 10)) + 1.5 * np.sin(y * 3.3 + 0.6)) + 0.012 * np.cos(ax * 55 + 2.5 * np.sin(y * 3.3))
+        beard = smax(beard, (y - 12.2 - 1.15 * np.clip(ax - 0.2, 0, 1)) * 0.65, 0.07)
+        beard = smax(beard, 9.95 - y + 0.25 * np.abs(np.sin(x * 5.2)), 0.12)
+        d = smin(d, beard, 0.04)
+        d = smin(d, along(q, [(0.05, 12.52, -1.09), (0.25, 12.46, -1.03), (0.42, 12.25, -0.93), (0.5, 11.95, -0.95)], (0.07, 0.085, 0.075, 0.03), 8, 0.05) + 0.012 * np.cos(ax * 40 + y * 30), 0.03)
+    # The band over the brow, and the great scallop standing behind the head like a halo.
+    e = egg(p, (0, 13.16, 0.1), (1.03, 1.26, 1.17))
+    low, high = (13.8, 0.09) if queen else (13.78, 0.16)
+    lift = 0.0 if not queen else 0.16 * np.exp(-(x / 0.28) ** 2) * (z < 0)
+    tall = np.abs(y - low - 0.1 * z - lift) - high - lift
+    band = smax(e - 0.06, tall, 0.05)
+    rope = np.hypot(e - 0.07, np.abs(tall + 0.02) * 0.9) - 0.045 + 0.012 * np.cos(np.arctan2(x, -z) * 40)
+    band = np.minimum(band, rope)
+    d = np.minimum(d, band)
+    if queen:
+        d = np.minimum(d, egg(p, (0, 13.98, -0.95), (0.13, 0.16, 0.12)))
+    else:
+        for k in range(-3, 4):
+            a = k * 0.42
+            d = np.minimum(d, capsule(p, (math.sin(a) * 0.97, 13.85, 0.1 - math.cos(a) * 1.08), (math.sin(a) * 1.08, 14.42 - 0.05 * abs(k), 0.1 - math.cos(a) * 1.2), 0.1, 0.03))
+    v = y - 13.3
+    r, t = np.hypot(x, v), np.arctan2(x, v)
+    rib = np.abs(np.cos(t * 6.5))
+    edge = (1.95 if queen else 2.3) * (1 + 0.05 * rib) * (1 - 0.12 * (t / 1.7) ** 2)
+    bend = z - 0.42 - 0.1 * r + 0.1 * (rib - 0.5) * np.clip(r - 0.3, 0, 1.3)
     fan = smax(np.abs(bend) - 0.13, r - edge, 0.1)
-    fan = smax(fan, np.abs(t) * 1.0 - 1.72, 0.1)
-    return smin(d, fan, 0.1)
+    fan = smax(fan, np.abs(t) - 1.75, 0.1)
+    return smin(d, fan, 0.08)
 
 
 def nets(field, lo, hi, cell):
     """The surface of a distance as triangles, with the field's own slope for normals."""
     n = np.ceil((np.asarray(hi) - lo) / cell).astype(int) + 1
     axes = [lo[k] + np.arange(n[k]) * cell for k in range(3)]
-    f = np.empty(n)
-    for i in range(0, n[1], 24):
-        g = np.stack(np.meshgrid(axes[0], axes[1][i:i + 24], axes[2], indexing="ij"), -1)
-        f[:, i:i + 24] = field(g)
+    # Only the blocks the surface can pass through are worked out finely.
+    B, reach = 8, 8 * cell * 0.87 + 0.16
+    grid = lambda ax_: np.stack(np.meshgrid(*ax_, indexing="ij"), -1)
+    coarse = field(grid([a[0] + (np.arange(-(-len(a) // B)) * B + B / 2) * cell for a in axes]))
+    f = np.repeat(np.repeat(np.repeat(coarse, B, 0), B, 1), B, 2)[:n[0], :n[1], :n[2]].copy()
+    at = np.argwhere(np.abs(f) < reach)
+    for i in range(0, len(at), 400000):
+        k = at[i:i + 400000]
+        f[tuple(k.T)] = field(np.asarray(lo) + k * cell)
     inside = f < 0
     c = np.stack([inside[i:n[0] - 1 + i, j:n[1] - 1 + j, k:n[2] - 1 + k] for i in (0, 1) for j in (0, 1) for k in (0, 1)])
     mixed = c.any(0) & ~c.all(0)
@@ -275,13 +345,19 @@ def slope(field, p, e=0.02):
     return unit(g)
 
 
-def thin(verts, tris, target):
+def thin(verts, tris, target, keep=None):
     me = bpy.data.meshes.new("s")
     me.from_pydata(verts.tolist(), [], tris.tolist())
     me.validate()
     o = bpy.data.objects.new("s", me)
     bpy.context.scene.collection.objects.link(o)
     m = o.modifiers.new("d", "DECIMATE")
+    if keep is not None:
+        # keep: 0 to 1 a vertex, where the triangles are wanted most.
+        g = o.vertex_groups.new(name="keep")
+        for level in np.unique(np.round(keep, 1)):
+            g.add(np.nonzero(np.round(keep, 1) == level)[0].tolist(), float(level), "REPLACE")
+        m.vertex_group, m.vertex_group_factor, m.invert_vertex_group = "keep", 1.0, True
     m.ratio = min(1.0, target / len(tris))
     m.use_collapse_triangulate = True
     done = o.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
@@ -296,20 +372,22 @@ _made = {}
 
 
 def figure(queen=False):
-    """The stone of one, made once: fine enough to see the eyelids, the head finer than the robe. The queen stands the other way round."""
+    """The stone of one, made once: fine enough to see the eyelids, the face finest. The queen stands the other way round."""
     mine = _made.setdefault(queen, {})
     if not mine:
         turn = np.array((-1.0, 1, 1)) if queen else np.ones(3)
         body_ = lambda p: body(p * turn, queen)
         head_ = lambda p: head(p, queen)
-        bv, bt = nets(body_, np.array([-3.3, -0.3, -2.7]), np.array([3.3, 11.6, 2.3]), 0.062)
-        hv, ht = nets(head_, np.array([-2.6, 8.9, -1.9]), np.array([2.6, 16.0, 1.5]), 0.04)
+        bv, bt = nets(body_, np.array([-3.3, -0.3, -2.7]), np.array([3.3, 11.6, 2.3]), 0.055)
+        hv, ht = nets(head_, np.array([-2.7, 9.3, -1.9]), np.array([2.7, 15.9, 1.5]), 0.03)
+        x, y, z = hv.T
+        keep = np.maximum(np.clip(1.3 - np.hypot(x / 0.8, (y - 12.75) / 0.95), 0, 1) * (z < -0.45) * 0.93, 0.25 * (z > 0.3) * (y > 14))
         print(f"atlantis: a guardian before thinning, {len(bt)} and {len(ht)} triangles")
-        for far, nb, nh in ((False, 9500, 10500), (True, 900, 800)):
+        for far, nb, nh in ((False, 8500, 12000), (True, 900, 800), ("lying", 4500, 5500)):
             parts = []
-            for (v, t), f, n in (((bv, bt), body_, nb), ((hv, ht), head_, nh)):
-                v, t = thin(v, t, n)
-                parts.append((v, t, slope(f, v, 0.03 if not far else 0.08)))
+            for (v, t), f, n, k in (((bv, bt), body_, nb, None), ((hv, ht), head_, nh, None if far is True else keep)):
+                v, t = thin(v, t, n, k)
+                parts.append((v, t, slope(f, v, 0.08 if far is True else 0.02)))
             mine[far] = parts
     return mine
 
@@ -351,7 +429,7 @@ def fallen(b):
         k = (m[:, 1] + rough < cut) if keep else (m[:, 1] + rough >= cut)
         t = t[k]
         b.solid(v, t, "carved", normals=n)
-    (bv, bt, bn), (hv, ht, hn) = figure()[b.far]
+    (bv, bt, bn), (hv, ht, hn) = figure()[b.far or "lying"]
     a = np.linspace(0, TAU, 9 if b.far else 17)
     def cap(y, way):
         G = np.array([[(math.cos(q) * 1.28 * k, y + way * (0.5 * (1 - k) + 0.12 * math.sin(q * 3 + k * 5)), math.sin(q) * 1.0 * k) for q in a] for k in (1, 0.55, 0.0)])

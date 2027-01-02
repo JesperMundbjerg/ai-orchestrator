@@ -290,13 +290,37 @@ def carved():
 
 
 def painted():
-    """Plaster over columns and doors, painted deep red once: worn through to the stone along the rubs."""
-    worn = smooth(fbm(6, 101, 6, cells_y=3), 0.47, 0.56)
-    red = mix(hexed("#8f3a2a"), hexed("#b4573c"), fbm(9, 102, 4))
-    under, h = stone(103, "#cdbfa2", "#a2957c", pits=0.6)
-    c = mix(red * (0.85 + 0.25 * fbm(30, 104, 3))[..., None], under, worn)
-    lip = smooth(fbm(6, 101, 6, cells_y=3), 0.45, 0.47) * (1 - worn)
-    return c, 0.62 - worn * 0.16 + lip * 0.06 + (h - 0.5) * 0.25
+    """Glazed tiles, a hand across: ochre, with a band of teal waves and a band of chevrons in faded red and teal between thin lines; dulled, crazed, whole tiles gone along the breaks."""
+    n = 20
+    i, j = np.floor(X * n).astype(int) % n, np.floor(Y * n).astype(int) % n
+    fx, fy = X * n % 1, Y * n % 1
+    rim = np.minimum(np.minimum(fx, 1 - fx), np.minimum(fy, 1 - fy))
+    own = np.random.default_rng(101).random((n, n))[j, i]
+    ochre, pale, teal, red = hexed("#b98d4a"), hexed("#cdb98c"), hexed("#3f7d78"), hexed("#a5674e")
+    c = mix(ochre, pale, smooth(fbm(4, 102, 4), 0.3, 0.8) * 0.5)
+    # The waves, rolling over each other.
+    w = (Y - 0.28) / 0.13
+    crest = 0.42 * np.sin(X * TAU * 5) + 0.18 * np.sin(X * TAU * 10 + 0.9)
+    c = mix(c, teal, smooth(1 - np.abs(w), 0, 0.03))
+    c = mix(c, pale, smooth(0.16 - np.abs(w - crest), 0, 0.06) * (np.abs(w) < 0.95))
+    c = mix(c, hexed("#2f5f63"), smooth(crest - 0.22 - w, 0, 0.06) * (np.abs(w) < 1))
+    # The chevrons.
+    k = (Y - 0.74) / 0.11
+    zig = np.abs((X * 10) % 1 - 0.5) * 2
+    c = mix(c, red, smooth(1 - np.abs(k), 0, 0.03))
+    c = mix(c, pale, smooth(0.14 - np.abs(k - zig * 1.1 + 0.55), 0, 0.05) * (np.abs(k) < 0.95))
+    c = mix(c, teal, smooth(zig * 1.1 - 0.95 - k, 0, 0.05) * (np.abs(k) < 1))
+    for y in (0.115, 0.445, 0.59, 0.89):
+        c = mix(c, teal if y in (0.115, 0.445) else red, smooth(0.011 - np.abs(Y - y), 0, 0.004))
+    c = c * (0.8 + 0.3 * own)[..., None] * (0.9 + 0.2 * fbm(26, 104, 3))[..., None]
+    c = mix(c, hexed("#b9ae94"), 0.16 + 0.3 * smooth(fbm(7, 105, 5), 0.45, 0.7))
+    # What is gone: a tile here and there, more where many are; the corners of others chipped.
+    field = fbm(4, 101, 3)[((j + 0.5) / n * SIZE).astype(int), ((i + 0.5) / n * SIZE).astype(int)]
+    gone = (field + (own - 0.5) * 0.2 > 0.66).astype(float)
+    gone = np.maximum(gone, smooth(0.14 - rim + (fbm(30, 106, 4) - 0.56) * 0.5, 0, 0.05) * (own > 0.5))
+    under, h = stone(103, "#c2b699", "#9a8e76", pits=0.6)
+    c = mix(mix(c, hexed("#6d6553"), smooth(0.075 - rim, 0, 0.03) * 0.75), under * 0.92, gone)
+    return c, 0.62 - 0.1 * smooth(0.1 - rim, 0, 0.06) * (1 - gone) - gone * 0.2 + (h - 0.5) * 0.22 * gone + (own - 0.5) * 0.05
 
 
 def nacre():
@@ -421,10 +445,46 @@ def medal():
 
 
 # name, metres across one repeat, painter.
+def polyp():
+    """Coral: pale, every cup of it a small pit with a raised rim."""
+    a, b, who = cells_of(26, 201, 0.7)
+    cup = smooth(0.34 - a, 0, 0.12)
+    rim = smooth(0.14 - np.abs(a - 0.4), 0, 0.12)
+    cloud = fbm(4, 202, 4)
+    c = mix(hexed("#b9b1a4"), hexed("#eae4d8"), np.clip(0.2 + rim * 0.5 + cloud * 0.5, 0, 1))
+    c = c * (1 - 0.5 * cup)[..., None] * (0.88 + 0.2 * fbm(18, 203, 3))[..., None]
+    return c, 0.5 + rim * 0.3 - cup * 0.35
+
+
+def frond():
+    """A blade of weed: ribs along it, a pale midrib, its edge frilled and darker. Across it in x."""
+    u = np.abs(X - 0.5) * 2
+    ribs = 0.5 + 0.5 * np.cos((X + 0.01 * np.sin(Y * TAU * 3)) * TAU * 9)
+    mid = smooth(0.12 - u, 0, 0.08)
+    c = mix(hexed("#4c5a2c"), hexed("#8b9a4c"), np.clip(0.1 + 0.13 * ribs + 0.7 * fbm(3, 211, 4, cells_y=9), 0, 1))
+    c = mix(c, hexed("#b3b06a"), mid * 0.6)
+    c = mix(c, hexed("#6a5a30"), smooth(u, 0.6, 1.0) * 0.5)
+    spot = smooth(fbm(12, 212, 4), 0.62, 0.72)
+    return mix(c, hexed("#cfc8a8"), spot * 0.35), 0.5 + ribs * 0.08 + mid * 0.16
+
+
+def lace():
+    """A sea fan's net: the height says where it is (the shader cuts the rest away), veins branching thicker through it."""
+    wob = (fbm(6, 221, 4) - 0.5) * 0.05
+    a, b, _ = cells_of(26, 222, 0.95, x=(X + wob) % 1, y=(Y * 0.62 + wob) % 1)
+    net = smooth(0.15 - (b - a), 0, 0.13)
+    a2, b2, _ = cells_of(6, 223, 0.95, x=(X + wob * 2) % 1, y=(Y * 0.5 + wob) % 1)
+    vein = smooth(0.1 - (b2 - a2), 0, 0.07)
+    solid = np.maximum(net, vein)
+    c = mix(hexed("#c9bfb2"), hexed("#f0e9dc"), vein)
+    return c * (0.75 + 0.3 * fbm(20, 224, 3))[..., None], solid
+
+
 LAYERS = [
     ("ashlar", 2.6, ashlar), ("rough", 2.4, rough), ("plaster", 3.0, plaster), ("paving", 3.2, paving), ("frieze", 2.4, frieze), ("bronze", 1.6, bronze),
     ("scales", 1.8, scales), ("mosaic", 1.7, mosaic), ("carved", 3.0, carved), ("painted", 2.2, painted), ("nacre", 2.6, nacre), ("core", 2.2, core),
     ("lattice", 0.9, lattice), ("gold", 0.7, gold), ("sand", 3.4, sand), ("medal", 11.0, medal),
+    ("polyp", 0.9, polyp), ("frond", 1.0, frond), ("lace", 1.0, lace),
 ]
 
 
